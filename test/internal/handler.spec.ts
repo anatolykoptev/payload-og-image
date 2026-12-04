@@ -5,6 +5,7 @@
  * - handler.ts:225  immutable without the `current` check -> "3" RED
  * - handler.ts:235  decide the downgrade inside the memo closure (store and memoise it) -> "17" RED
  * - hero.ts `known.set` removed (the probe forgets) -> "a store hit in the steady state reads no hero file" RED
+ * - resolve.ts `heroCollection` returned as `i.target.heroCollection` -> "is drawn from its own collection's folder" RED
  * - handler.ts:229  call heroLoader before store.get -> "4: a store hit renders nothing and loads no hero" RED
  * - handler.ts:276  fail open when the draft check throws -> "20" RED
  * - handler.ts:154  memoise the fallback in draft mode -> "21" RED
@@ -24,6 +25,7 @@
  * - handler.ts:181  run the document lookup outside the admission gate -> "31: lookups before admission are bounded" RED
  * - handler.ts:256  answer 304 before the bytes exist (early return) -> "30: a revalidation is answered 304 only when the current bytes are available" RED
  * - handler.ts:138  do not tell the hero loader which upload collection to read -> "32: the hero loader is told which upload collection the hero belongs to" RED
+ * - handler.ts the `over_budget` emit removed from `draw` -> "34: a served card over 300 KB emits over_budget" RED
  * - handler.ts:183  Promise.all instead of allSettled (a fonts failure frees the admission slot while the site read runs) -> "33: the admission slot is held until BOTH the fonts and the site read have settled" RED */
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -34,9 +36,10 @@ import { createGate } from '../../src/internal/gate.js'
 import { CACHE, createCardHandler } from '../../src/internal/handler.js'
 import { createMemo } from '../../src/internal/memo.js'
 import { memoryStore } from '../../src/internal/store/memory.js'
+import { collectionOf, type VerifiedUpload } from '../../src/internal/uploads.js'
 import { payloadHeroLoader } from '../../src/render/hero.js'
 import { defineTarget, defineTemplate } from '../../src/template.js'
-import { loadTestFonts, realPng } from '../helpers.js'
+import { loadTestFonts, realPng, relatedUploads, uploadsFrom, verifiedUpload } from '../helpers.js'
 
 const post = defineTemplate<{ title: string; label: string }>({
   id: 'post',
@@ -84,10 +87,18 @@ function setup(over: Record<string, unknown> = {}, opts: { renderFails?: boolean
     fonts: loadTestFonts,
     stacks: { title: ['Inter'] },
     serverUrl: 'https://x.test',
-    source: { published: async (_: string, s: string) => published.get(s) ?? null, publishedById: async () => null, draft, site },
+    source: {
+      published: async (_: string, s: string) => published.get(s) ?? null,
+      publishedById: async () => null,
+      draft,
+      site,
+      related: relatedUploads(published.get('h')),
+      uploads: uploadsFrom(relatedUploads(published.get('h'))),
+    },
     store,
     renderer,
     heroLoader,
+    uploadCollection: 'media',
     gate: createGate(),
     memo: createMemo(),
     events,
@@ -102,6 +113,32 @@ const req = (p: string, headers: Record<string, string> = {}) => new Request(`ht
 const vOf = (r: Response) => (r.headers.get('etag') as string).replaceAll('"', '')
 const DRAFT = { 'x-test-draft-mode': '1', 'x-test-editor': '1' }
 const names = (events: { emit: ReturnType<typeof vi.fn> }) => events.emit.mock.calls.map(([e]) => e.name)
+
+describe('card handler: a populated hero on a site with several upload collections', () => {
+  it("is drawn from its own collection's folder, with no heroCollection on the target", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'og-photos-'))
+    await writeFile(
+      path.join(dir, 'h.jpg'),
+      await sharp({ create: { width: 600, height: 400, channels: 3, background: '#336699' } })
+        .jpeg()
+        .toBuffer(),
+    )
+    const populated = verifiedUpload({ id: 9, url: '/media/h.jpg', updatedAt: 'u1', filename: 'h.jpg' }, 'photos')
+    const source = {
+      published: async () => ({ id: 2, slug: 'h', title: 'Hero', heroImage: populated }),
+      publishedById: async () => null,
+      draft: async () => null,
+      site: async () => ({ name: 'Site' }),
+      related: async (collection: string) => (collection === 'photos' ? populated : null),
+      uploads: uploadsFrom(async (collection: string) => (collection === 'photos' ? populated : null)),
+    }
+    // Two upload collections: only `photos` has the file, and the loader finds a folder only for a collection it is told.
+    const heroLoader = payloadHeroLoader({ staticDirs: async (collection) => (collection === 'photos' ? [dir] : []) })
+    const { h } = setup({ source, uploadCollection: undefined, heroLoader })
+    const r = await h.GET(req('/og/posts/h/card.png'), ctx('h'))
+    expect([r.status, r.headers.get('x-og-cache')]).toEqual([200, 'render']) // 'downgraded' would mean no hero was found
+  })
+})
 
 describe('card handler', () => {
   it('1: an unknown slug is a 404 no-store and renders nothing', async () => {
@@ -190,7 +227,7 @@ describe('card handler', () => {
     }
     const set = setup(withGround)
     await set.h.GET(req('/og/posts/h/card.png'), ctx('h'))
-    expect((set.heroLoader.mock.calls[0] as unknown[])[2]).toEqual({ collection: undefined, background: '#336699' })
+    expect((set.heroLoader.mock.calls[0] as unknown[])[2]).toEqual({ background: '#336699' })
     const plain = setup()
     await plain.h.GET(req('/og/posts/h/card.png'), ctx('h'))
     expect(((plain.heroLoader.mock.calls[0] as unknown[])[2] as { background?: string }).background).toBeUndefined()
@@ -476,6 +513,18 @@ describe('card handler', () => {
     expect(names(events).filter((n) => n === 'render')).toHaveLength(1)
     expect(names(events).filter((n) => n === 'hit_memo')).toHaveLength(1)
   })
+  it('34: a served card over 300 KB emits over_budget with its size; at exactly 300 KB, none', async () => {
+    const png = await realPng('big')
+    const sized = (n: number) => ({ render: vi.fn(async () => Buffer.concat([png, Buffer.alloc(n - png.byteLength)])) })
+    const over = setup({ renderer: sized(300 * 1024 + 1) })
+    await over.h.GET(req('/og/posts/a/card.png'), ctx('a'))
+    const call = over.events.emit.mock.calls.map(([e]) => e).find((e) => e.name === 'over_budget')
+    expect(call).toMatchObject({ name: 'over_budget', kind: 'posts', slug: 'a', bytes: 300 * 1024 + 1 })
+    const at = setup({ renderer: sized(300 * 1024) })
+    await at.h.GET(req('/og/posts/a/card.png'), ctx('a'))
+    expect(names(at.events)).toContain('render')
+    expect(names(at.events)).not.toContain('over_budget')
+  })
   it('29: a route pinned to a target never answers for a static card', async () => {
     const staticCard = {
       path: '/og/index/blog/card.png',
@@ -543,7 +592,7 @@ describe('card handler', () => {
     expect(res.filter((r) => r.status === 200)).toHaveLength(5)
     expect(names(events)).toContain('shed')
   })
-  it('32: the hero loader is told which upload collection the hero belongs to', async () => {
+  it('32: the hero loader gets a hero that carries the upload collection it belongs to', async () => {
     const targets = {
       posts: defineTarget<any, any>({
         path: '/og/:kind/:slug/card.png',
@@ -555,7 +604,7 @@ describe('card handler', () => {
     }
     const { h, heroLoader } = setup({ targets })
     await h.GET(req('/og/posts/h/card.png'), ctx('h'))
-    expect((heroLoader.mock.calls[0] as unknown[])[2]).toEqual({ collection: 'media' })
+    expect(collectionOf((heroLoader.mock.calls[0] as unknown[])[0] as VerifiedUpload)).toBe('media')
   })
   it('33: the admission slot is held until BOTH the fonts and the site read have settled (a fonts failure cannot free it while a database read goes on)', async () => {
     let release!: () => void

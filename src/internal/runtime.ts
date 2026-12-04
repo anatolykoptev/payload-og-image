@@ -8,11 +8,12 @@ import { payloadHeroLoader } from '../render/hero.js'
 import { nextOgRenderer } from '../render/nextOg.js'
 import { createGate } from './gate.js'
 import { type CardHandler, createCardHandler, type DocSource, type HeroLoader, type Renderer, type RouteContext } from './handler.js'
-import { createInspector, type Inspector } from './inspect.js'
-import type { ResolvedCard } from './resolve.js'
+import { createInspector, type Inspector, ToolInputError } from './inspect.js'
+import type { ResolvedCard, ResolvedPhotos } from './resolve.js'
 import { cachedSite } from './site.js'
 import { CUSTOM_KEY, type OgState } from './state.js'
-import type { CardStore } from './types.js'
+import type { CardStore, OnEvent } from './types.js'
+import { type UploadField, uploadFieldsOf } from './uploads.js'
 import { variantsOf } from './variants.js'
 
 export type OgRuntime = {
@@ -20,6 +21,8 @@ export type OgRuntime = {
   resolveForMetadata(a: { target: string; id: string | number } | { static: string }, request?: Request): Promise<ResolvedCard>
   /** The card of each of `targets` (a target and its variants) for one document, read once. A size that fails is a rejection of its own. */
   resolveSizes(a: { targets: string[]; id: string | number }, request?: Request): Promise<PromiseSettledResult<ResolvedCard>[]>
+  /** The photo set of a document (see `CardHandler.photos`): published unless a draft-mode editor is previewing. Null when the target has none or the document has no usable photograph. */
+  resolvePhotos(a: { target: string; id: string | number }, request?: Request): Promise<ResolvedPhotos | null>
   /** The variant names declared on a target, in declaration order. */
   variantsOf(target: string): string[]
   /** An editor's live preview of a document being typed (see `CardHandler.preview`). */
@@ -82,14 +85,23 @@ export const heroLoaderOptionsOf = (o: Pick<OgImagePluginOptions, 'allowedImageH
   colours: heroColoursOf(o.palette),
 })
 
+/** The upload collections of the site, with the folder each keeps its files in. */
+const uploadCollections = (payload: Payload) =>
+  Object.entries(payload.collections ?? {}).flatMap(([slug, c]) => {
+    const up = c.config.upload
+    return up && typeof up === 'object' && typeof up.staticDir === 'string' ? [{ slug, dir: up.staticDir }] : []
+  })
+
 /** The production hero loader: reads only the hero's own upload collection (`Target.heroCollection`), or the one upload collection there is. */
-export function heroLoaderFor(payload: Payload, o: Pick<OgImagePluginOptions, 'allowedImageHosts' | 'heroBackground' | 'palette'>) {
+export function heroLoaderFor(
+  payload: Payload,
+  o: Pick<OgImagePluginOptions, 'allowedImageHosts' | 'heroBackground' | 'palette'>,
+  onEvent?: OnEvent,
+) {
   return payloadHeroLoader({
+    onEvent,
     staticDirs: async (collection) => {
-      const uploads = Object.entries(payload.collections).flatMap(([slug, c]) => {
-        const up = c.config.upload
-        return up && typeof up === 'object' && typeof up.staticDir === 'string' ? [{ slug, dir: up.staticDir }] : []
-      })
+      const uploads = uploadCollections(payload)
       const own = collection === undefined ? (uploads.length === 1 ? uploads : []) : uploads.filter((u) => u.slug === collection)
       return own.map((u) => u.dir)
     },
@@ -104,6 +116,7 @@ export function buildRuntime(state: OgState, payload: Payload, over: RuntimeOver
       handler: () => disabledHandler,
       resolveForMetadata: async () => ({ kind: 'none' }),
       resolveSizes: async (a) => a.targets.map(() => ({ status: 'fulfilled' as const, value: { kind: 'none' as const } })),
+      resolvePhotos: async () => null,
       variantsOf: () => [],
       preview: async () => ({ kind: 'none' }),
       emit: state.events.emit,
@@ -111,7 +124,7 @@ export function buildRuntime(state: OgState, payload: Payload, over: RuntimeOver
         scopes: async () => [],
         card: async () => ({ found: false, reason: 'payload-og-image is disabled' }),
         audit: async () => {
-          throw new Error('payload-og-image is disabled')
+          throw new ToolInputError('payload-og-image is disabled in this config (`disabled: true`), so there is nothing to audit')
         },
         serve: async () => ({ status: 'not_found', reason: 'payload-og-image is disabled' }),
         locate: () => null,
@@ -122,7 +135,23 @@ export function buildRuntime(state: OgState, payload: Payload, over: RuntimeOver
   const siteCache = state.siteCache
   const source = over.source ?? payloadSource(payload, state, () => siteCache.get())
   const renderer = over.renderer ?? nextOgRenderer({ palette: cardPaletteOf(o.palette) })
-  const heroLoader = over.heroLoader ?? heroLoaderFor(payload, o)
+  const heroLoader = over.heroLoader ?? heroLoaderFor(payload, o, state.events.emit)
+  const only = uploadCollections(payload)
+  // The schema's upload fields per collection, read once: the config does not change under a running process.
+  const fieldCache = new Map<string, readonly UploadField[]>()
+  const uploadFields = (collection: string) => {
+    let fields = fieldCache.get(collection)
+    if (!fields) {
+      const known = payload.collections as unknown as Record<
+        string,
+        { config?: { fields?: Parameters<typeof uploadFieldsOf>[0] } } | undefined
+      >
+      fields = uploadFieldsOf(known?.[collection]?.config?.fields)
+      fieldCache.set(collection, fields)
+    }
+    return fields
+  }
+  const soleUpload = only.length === 1 ? only[0]?.slug : undefined
   const isDraftRequest =
     over.isDraftRequest ??
     (async () => {
@@ -143,6 +172,8 @@ export function buildRuntime(state: OgState, payload: Payload, over: RuntimeOver
       heroFlattened: o.heroBackground !== undefined,
       cardPalette: paletteTags(o.palette).card,
       heroPalette: paletteTags(o.palette).hero,
+      heroPaletteLossy: paletteTags(o.palette, true).hero,
+      heroColoursLossy: heroColoursOf(o.palette, true),
       format: o.format,
       jpeg: o.jpeg,
       webp: o.webp,
@@ -151,6 +182,8 @@ export function buildRuntime(state: OgState, payload: Payload, over: RuntimeOver
       store: over.store ?? state.store(),
       renderer,
       heroLoader,
+      uploadCollection: soleUpload,
+      uploadFields,
       gate: state.gate,
       admission: state.admission,
       memo: state.memo,
@@ -233,14 +266,20 @@ export function buildRuntime(state: OgState, payload: Payload, over: RuntimeOver
       if (!doc) return { kind: 'none' }
       return handlerFor().resolve({ target: a.target, doc }, { previewing, request: req })
     },
+    async resolvePhotos(a, request) {
+      const { previewing, req } = await previewOf(request)
+      const doc = await docOf(a.target, a.id, previewing, req)
+      return doc ? handlerFor().photos({ target: a.target, doc }, { previewing, request: req }) : null
+    },
     async resolveSizes(a, request) {
       const { previewing, req } = await previewOf(request)
       // The first target names the collection; its variants share it, so one read serves every size.
       const doc = await docOf(a.targets[0] as string, a.id, previewing, req)
+      const uploads = handlerFor().uploads({ previewing, request: req })
       return Promise.allSettled(
         a.targets.map(async (target): Promise<ResolvedCard> => {
           if (!doc) return { kind: 'none' }
-          return handlerFor().resolve({ target, doc }, { previewing, request: req })
+          return handlerFor().resolve({ target, doc }, { previewing, request: req, uploads })
         }),
       )
     },
@@ -262,7 +301,7 @@ export async function getRuntime(config: Promise<SanitizedConfig> | SanitizedCon
     rt = (async () => {
       const payload = await getPayload({ config: resolved })
       const state = payload.config.custom?.[CUSTOM_KEY] as OgState | undefined
-      if (!state) throw new Error('payload-og-image: the plugin is not in this Payload config (add ogImagePlugin to `plugins`)')
+      if (!state) throw new ToolInputError('payload-og-image: the plugin is not in this Payload config (add ogImagePlugin to `plugins`)')
       return buildRuntime(state, payload)
     })()
     built.set(resolved, rt)

@@ -1,8 +1,8 @@
 import type { Payload } from 'payload'
 import type { DocSource } from '../internal/handler.js'
-import { pooled } from '../internal/pool.js'
 import type { OgState } from '../internal/state.js'
 import type { SiteInfo } from '../internal/types.js'
+import { orAbsent } from '../internal/uploads.js'
 import type { Target } from '../template.js'
 
 type FindArgs = Parameters<Payload['find']>[0]
@@ -82,59 +82,40 @@ function withoutStatus(args: FindArgs): FindArgs {
   return { ...args, where: where.and ? where.and[0] : where } as FindArgs
 }
 
-type Field = {
-  type?: string
-  name?: string
-  relationTo?: unknown
-  hasMany?: boolean
-  fields?: Field[]
-  tabs?: Array<{ fields?: Field[]; name?: string }>
-}
-
-/** Paths of the single-valued upload fields of a collection (top level, in groups, rows and tabs), with their upload collection. */
-export function uploadFieldPaths(fields: Field[] | undefined, prefix: string[] = []): Array<{ path: string[]; relationTo: string }> {
-  const found: Array<{ path: string[]; relationTo: string }> = []
-  for (const f of fields ?? []) {
-    if (f.type === 'upload' && f.name && typeof f.relationTo === 'string' && !f.hasMany)
-      found.push({ path: [...prefix, f.name], relationTo: f.relationTo })
-    else if (f.type === 'group' && f.name) found.push(...uploadFieldPaths(f.fields, [...prefix, f.name]))
-    else if (f.type === 'tabs')
-      for (const t of f.tabs ?? []) found.push(...uploadFieldPaths(t.fields, t.name ? [...prefix, t.name] : prefix))
-    else if (!f.name && f.fields) found.push(...uploadFieldPaths(f.fields, prefix)) // a row or collapsible: no value of its own
-  }
-  return found
-}
-
 /**
- * The doc was read at depth 0, so its upload fields are bare ids. The hero and the share image are uploads, which have no
- * drafts: read each by id, with the caller's access (`user` for an editor, none for the public), and put it in place. An
- * upload that is missing or that the caller may not read becomes null. A value that is already an object (a document
- * assembled from an editor's form) is reduced to its id first, so it is read afresh and never trusted.
+ * Documents by id, the way every read behind a card is made: access-respecting (`overrideAccess: false`), and published only. A drafts-enabled
+ * collection gets the `_status` predicate, so a draft-only document is never returned to the public; an editor previewing (`user`) sees the draft.
+ * One find, whatever the number of ids. Only the documents found are returned. An error is thrown as it is: whether it means "no such readable
+ * document" is the caller's to decide, through `orAbsent`.
  */
-export async function populateUploads<T extends Record<string, any> | null>(
+async function readMany(
   payload: Payload,
   collection: string,
-  doc: T,
+  ids: Array<string | number>,
   user?: unknown,
-): Promise<T> {
-  if (!doc) return doc
-  const known = payload.collections as unknown as Record<string, { config?: { fields?: Field[] } } | undefined>
-  for (const { path, relationTo } of uploadFieldPaths(known[collection]?.config?.fields)) {
-    let holder: Record<string, any> | undefined = doc
-    for (const key of path.slice(0, -1)) holder = holder?.[key] as Record<string, any> | undefined
-    const field = path[path.length - 1] as string
-    const raw = holder?.[field]
-    const id = raw && typeof raw === 'object' ? (raw as { id?: unknown }).id : raw
-    if (!holder) continue
-    if (typeof id !== 'string' && typeof id !== 'number') {
-      if (raw && typeof raw === 'object') holder[field] = null // an object with no usable id is no upload of ours
-      continue
-    }
-    holder[field] = await payload
-      .findByID({ collection: relationTo as never, id, depth: 0, overrideAccess: false, ...(user ? { user } : {}) } as never)
-      .catch(() => null)
-  }
-  return doc
+): Promise<Array<Record<string, any>>> {
+  if (ids.length === 0) return []
+  const known = payload.collections as unknown as Record<string, { config?: { versions?: { drafts?: unknown } } } | undefined>
+  const base = { collection, depth: 0, limit: ids.length, pagination: false, overrideAccess: false }
+  const match = ids.length === 1 ? { id: { equals: ids[0] } } : { id: { in: ids } }
+  const args = user
+    ? { ...base, where: match, draft: true, user }
+    : {
+        ...base,
+        where: known[collection]?.config?.versions?.drafts ? { and: [match, { _status: { equals: 'published' } }] } : match,
+        draft: false,
+      }
+  return (await payload.find(args as unknown as FindArgs)).docs as Array<Record<string, any>>
+}
+
+/** One document by id (see `readMany`): null when it does not exist or the caller may not read it; any other error is thrown. */
+export async function readRelated(
+  payload: Payload,
+  collection: string,
+  id: string | number,
+  user?: unknown,
+): Promise<Record<string, any> | null> {
+  return (await orAbsent(() => readMany(payload, collection, [id], user), []))[0] ?? null
 }
 
 /**
@@ -148,14 +129,10 @@ export function payloadSource(payload: Payload, state: OgState, cachedSite: () =
     if (!Object.hasOwn(o.targets, name)) throw new Error(`payload-og-image: no target "${name}"`)
     return o.targets[name] as Target
   }
-  const first = async (args: FindArgs) => ((await payload.find(args)).docs[0] ?? null) as Record<string, any> | null
-  const known = payload.collections as unknown as Record<
-    string,
-    { config?: { fields?: Field[]; versions?: { drafts?: unknown } } } | undefined
-  >
-  const withUploads = <T extends Record<string, any> | null>(collection: string, doc: T, user?: unknown) =>
-    populateUploads(payload, collection, doc, user)
-  const readIn = async (collection: string, args: FindArgs, user?: unknown) => withUploads(collection, await first(args), user)
+  // The root of the editor's share-image field the read must always select: the target's own, else the plugin's.
+  const seoPathOf = (name: string) => targetOf(name).seoImage?.path ?? o.seoImage?.path
+  // A collection the caller may not read at all makes Payload throw `Forbidden`: that is no document (404), not a server error.
+  const first = (args: FindArgs) => orAbsent(async () => ((await payload.find(args)).docs[0] ?? null) as Record<string, any> | null, null)
   // Editors: users of the admin user collection (or the configured auth collections), nobody else.
   const editorCollections = new Set(o.editors ?? [payload.config?.admin?.user ?? 'users'])
   const editor = async (request: Request) => {
@@ -168,27 +145,24 @@ export function payloadSource(payload: Payload, state: OgState, cachedSite: () =
   }
   return {
     published: (name, slug) =>
-      readIn(targetOf(name).collection ?? name, {
-        ...buildFind(payload, name, targetOf(name), { slug }, o.seoImage?.path),
+      first({
+        ...buildFind(payload, name, targetOf(name), { slug }, seoPathOf(name)),
         draft: false,
         overrideAccess: false,
       } as FindArgs),
     publishedById: (name, id) =>
-      readIn(targetOf(name).collection ?? name, {
-        ...buildFind(payload, name, targetOf(name), { id }, o.seoImage?.path),
+      first({
+        ...buildFind(payload, name, targetOf(name), { id }, seoPathOf(name)),
         draft: false,
         overrideAccess: false,
       } as FindArgs),
     async listPublished(name, a) {
-      const collection = targetOf(name).collection ?? name
       const found = await payload.find({
-        ...buildList(payload, name, targetOf(name), a, o.seoImage?.path),
+        ...buildList(payload, name, targetOf(name), a, seoPathOf(name)),
         draft: false,
         overrideAccess: false,
       } as FindArgs)
-      // Each document reads its uploads by id: a few at a time, not a hundred at once.
-      const docs = await pooled(found.docs as Record<string, any>[], 4, (d) => withUploads(collection, d))
-      return { docs, totalDocs: found.totalDocs }
+      return { docs: found.docs as Record<string, any>[], totalDocs: found.totalDocs }
     },
     async draft(name, key, request) {
       const user = await editor(request)
@@ -198,30 +172,18 @@ export function payloadSource(payload: Payload, state: OgState, cachedSite: () =
         name,
         targetOf(name),
         key.slug !== undefined ? { slug: key.slug } : { id: key.id as string | number },
-        o.seoImage?.path,
+        seoPathOf(name),
       )
-      return readIn(
-        targetOf(name).collection ?? name,
-        { ...withoutStatus(found), draft: true, overrideAccess: false, user } as FindArgs,
-        user,
-      )
+      return first({ ...withoutStatus(found), draft: true, overrideAccess: false, user } as FindArgs)
     },
     async related(collection, id, { previewing, request }) {
-      const user = previewing && request ? await editor(request) : null
-      const base = { collection, depth: 0, limit: 1, pagination: false, overrideAccess: false }
-      try {
-        // An editor previewing sees the draft; everyone else the published document, and never a draft-only one.
-        if (user) return await first({ ...base, where: { id: { equals: id } }, draft: true, user } as unknown as FindArgs)
-        const hasDrafts = Boolean(known[collection]?.config?.versions?.drafts)
-        const match = { id: { equals: id } }
-        return await first({
-          ...base,
-          where: hasDrafts ? { and: [match, { _status: { equals: 'published' } }] } : match,
-          draft: false,
-        } as FindArgs)
-      } catch {
-        return null // not readable by this caller
-      }
+      // An editor previewing sees the draft; everyone else the published document, and never a draft-only one.
+      return readRelated(payload, collection, id, previewing && request ? await editor(request) : null)
+    },
+    async uploads(collection, ids, { previewing, request }) {
+      const docs = await readMany(payload, collection, ids, previewing && request ? await editor(request) : null)
+      // Keyed by the id the caller asked with: a record without an `id` is none of them.
+      return new Map(docs.flatMap((d) => (d.id === undefined || d.id === null ? [] : [[String(d.id), d] as const])))
     },
     async site(request) {
       // Draft site data only for an authenticated editor: a draft-mode cookie alone must not draw draft text.

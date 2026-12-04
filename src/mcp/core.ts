@@ -1,7 +1,7 @@
 import type { PayloadRequest } from 'payload'
-import { ShedError } from '../internal/gate.js'
+import { isShedError } from '../internal/gate.js'
 import type { AuditPage, CardRef } from '../internal/inspect.js'
-import { ToolInputError } from '../internal/inspect.js'
+import { isToolInputError } from '../internal/inspect.js'
 
 export type OgMcpText = { type: 'text'; text: string }
 export type OgMcpImage = { type: 'image'; data: string; mimeType: string }
@@ -76,8 +76,8 @@ const text = (value: unknown, isError = false): OgMcpAnswer => ({
  * fixed sentence. The detail (a path, a query) goes to the server's log, never to the holder of a key.
  */
 function failure(e: unknown, req: PayloadRequest, tool: string): OgMcpAnswer {
-  if (e instanceof ToolInputError) return text({ error: e.message }, true)
-  if (e instanceof ShedError) return text({ error: 'busy: too many tool calls at once, retry in a few seconds' }, true)
+  if (isToolInputError(e)) return text({ error: e.message }, true)
+  if (isShedError(e)) return text({ error: 'busy: too many tool calls at once, retry in a few seconds' }, true)
   try {
     req.payload?.logger?.error({ err: e, msg: `payload-og-image: ${tool} failed` })
   } catch {
@@ -148,7 +148,7 @@ const SPECS: Spec[] = [
     name: 'og_audit',
     kind: 'audit',
     description:
-      'Cards across the site, no renders: with no `scope`, the scopes (each target and `static`) and how many documents each has; with a `scope`, one page of rows (published documents only) with the card URL, whether it is stored and its size, and, when the server is set up for it, whether the document has a meta description. `checkHeroes` also reads each hero file to report cards that would be drawn without it.',
+      "Cards across the site, no renders: with no `scope`, the scopes (each target and `static`) and how many documents each has; with a `scope`, one page of rows (published documents only) with the card URL, whether it is stored and its size, and, when the server is set up for it, whether the document has a meta description. `checkHeroes` also reads each hero file to report cards that would be drawn without it. Each row also has a `discover` object: the page's photo set for structured data and Google Discover (ratios and sizes, or why there is none) and whether its 16:9 image is at least 1200 px wide; `max-image-preview` is a tag of the page, which this tool cannot check.",
     properties: SHAPE.audit,
     async run(args, req, o) {
       try {

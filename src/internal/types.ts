@@ -1,5 +1,6 @@
 // Internal shared types. Nothing here is part of the public surface.
 import type { CardEncoding, CardFormat, CardMime } from './format.js'
+import type { VerifiedUpload } from './uploads.js'
 
 export type { CardEncoding, CardFormat, CardMime }
 
@@ -14,6 +15,7 @@ export type OgEventName =
   | 'downgraded'
   | 'render_error'
   | 'glyph_missing'
+  | 'svg_rejected'
   | 'over_budget'
   | 'draft'
   | 'not_found'
@@ -31,6 +33,7 @@ export const OG_EVENT_NAMES = [
   'downgraded',
   'render_error',
   'glyph_missing',
+  'svg_rejected',
   'over_budget',
   'draft',
   'not_found',
@@ -62,6 +65,8 @@ export type Upload = {
   alt?: string | null
   updatedAt?: string | null
   filename?: string | null
+  /** The file's size in bytes, as Payload records it. */
+  filesize?: number | null
   focalX?: number | null
   focalY?: number | null
   sizes?: Record<string, Partial<Upload> | undefined> | null
@@ -80,12 +85,19 @@ export type VersionInput = {
   cardPalette?: string
   /** Effective hero palette when not the default; hashed with each hero only. */
   heroPalette?: string
+  /** The palette tag hashed with the named images; when the key is absent it is `heroPalette` (the two differ only for a JPEG or WebP card, see `resolveCard`). */
+  imagePalette?: string
   /** The card's encoding variant when it is not PNG (see `variantOf`); fills the version's variant slot. Absent hashes exactly as before. */
   variant?: string
   templateId: string
   templateRevision: string
   props: unknown
-  heroes: Upload[]
+  heroes: VerifiedUpload[]
+  /**
+   * The card's named images (`Target.images`), by name and in order, only the ones that resolved; absent or empty adds nothing, so a
+   * card without them hashes exactly as before. Hashed with each upload's id and `updatedAt`, and the effective hero palette.
+   */
+  images?: Array<{ name: string; uploads: VerifiedUpload[] }>
   fontsDigest: string
   host: string
   /** A per-document counter an editor bumps to give a card a new URL. 0 or absent hashes exactly as 0.1. */

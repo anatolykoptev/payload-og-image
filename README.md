@@ -43,7 +43,12 @@ Keep `fontkit` out of the Next bundle, in `next.config`:
 serverExternalPackages: ['fontkit']
 ```
 
+SVG logos are drawn by `@resvg/resvg-wasm` (a dependency of the plugin), found next to the plugin or from the project's working directory. A server
+bundle that cannot reach it (pnpm's strict layout with a bundled plugin) draws the no-logo card: add `@resvg/resvg-wasm` to your own dependencies.
+
 ## Use
+
+The shortest start is [zero config](#zero-config-the-built-in-presets). This section is the full setup with your own templates.
 
 **1. Register the plugin** with your fonts, one template and one target per collection:
 
@@ -81,8 +86,6 @@ export default buildConfig({
 import config from '@payload-config'
 import { createOgRoute } from 'payload-og-image/next'
 
-export const dynamic = 'force-dynamic'
-
 const route = createOgRoute({ config })
 export const GET = route.GET
 export const HEAD = GET
@@ -102,17 +105,48 @@ export async function generateMetadata({ params }: Props) {
 A working Payload + Next app that wires all three is in [`dev/`](dev).
 
 **Photo cards.** Cards are PNG by default. For a photo-first card set `format: 'jpeg'` (plugin level, or on one target) and give the
-target a `.jpg` path: the same card is about a quarter of the size of the palette PNG on one sample photograph and keeps the photograph's colour. `format: 'webp'` is smaller still
-but opt-in, because not every link-preview crawler reads WebP. See [JPEG and WebP cards](docs/reference.md#jpeg-and-webp-cards) and
+target a `.jpg` path: a photograph stays small and keeps its colour. `format: 'webp'` is opt-in, because not every link-preview crawler reads WebP. See [JPEG and WebP cards](docs/reference.md#jpeg-and-webp-cards) and
 [crawlers](docs/crawlers.md#image-formats).
+
+## Zero config: the built-in presets
+
+Install the plugin and it serves every public page. No templates, fonts, store or list of collections: one option and one route file.
+
+```ts
+ogImagePlugin({ siteName: 'Example' }) // or ogImagePlugin({}): the site name is then the serverURL host
+```
+
+```ts
+// app/(frontend)/og/[kind]/[slug]/[file]/route.ts
+import config from '@payload-config'
+import { createOgRoute } from 'payload-og-image/next'
+
+const route = createOgRoute({ config })
+export const GET = route.GET
+export const HEAD = GET
+```
+
+With neither `collections` nor `targets`, the plugin discovers every public collection (not an upload or auth collection, readable by an anonymous
+request, with a title field the public may read) and gives each one a target built from two named, versioned presets: `payload-og-image:photo@2`
+(a JPEG: the hero full-bleed with a scrim under the title) and `payload-og-image:text@2` (a PNG: a dark ground, the site's logo, name and label, the
+title, and the logo again, faint, on the right). A document whose hero is at least 800 x 420 draws the photo preset, any other the text preset. A
+collection that is unclear is skipped with one start-up line naming it and the reason, so a fresh install always boots.
+
+Without `store` the cards are kept in memory and drawn again after every restart: set `store: { dir }` before you deploy. Without `serverURL` card
+URLs use `http://localhost:3000` (the origin is never taken from a request), so set it too.
+
+Everything is optional customisation on top, and a value you give is used as it is: defaults only fill what you left out. Opt a collection out with
+`exclude`, customise one with `collections: { posts: { preset: 'text', label: 'News' } }`, or write your own targets, templates, fonts and store; they
+are never overwritten. Detection rules, every per-collection override, the logos, the bundled fonts and the precedence are in
+[reference](docs/reference.md#zero-config-presets).
 
 ## What you get
 
-- `payload-og-image`: `ogImagePlugin`, `defineTemplate`, `defineTarget`, and `ogFields()` for the optional per-document
-  `og` group (mode, headline, subtitle; see [reference](docs/reference.md#per-document-share-card-fields)).
+- `payload-og-image`: `ogImagePlugin`, `defineTemplate`, `defineTarget`, `presets` (the two built-in templates), and `ogFields()` for the optional per-document
+  `og` group (mode, headline, subtitle, label, accent; see [reference](docs/reference.md#per-document-share-card-fields)).
 - `payload-og-image/client`: the admin's live card preview (`OgPreviewField`), referenced by the `og` group; run
   `payload generate:importmap` after adding the plugin.
-- `payload-og-image/next`: `createOgRoute`, `ogMetadata`, `withHead` for Payload's REST route (which does not
+- `payload-og-image/next`: `createOgRoute`, `ogMetadata`, `ogPhotoImages` (clean crops of the hero for JSON-LD and Discover: [reference](docs/reference.md#photo-set-for-structured-data-and-discover)), `ogPrimaryImageOfPage`, `withLargeImagePreview`, `ogImages` (every size of the card), `withHead` for Payload's REST route (which does not
   answer HEAD, and LinkedIn sends one), and `ogTag` / `OG_SITE_TAG` for revalidating cached pages on save.
 - `payload-og-image/testing`: `installTestRuntime` and `ogKit`, a test kit that calls your real route and metadata
   modules and checks the failures this plugin exists to prevent (a draft cached, a stale version served as
@@ -137,6 +171,8 @@ Use your agent's own skills folder in place of `.claude/skills/`. Or leave it in
 at `node_modules/payload-og-image/skills/payload-og-image/SKILL.md`. Copy the whole folder: `SKILL.md` loads its `references/` on demand.
 
 ## Documentation
+
+Every card conforms to the [share image specification](docs/share-image-spec.md): platform rules, safe zones, the standard design, the pre-ship checklist.
 
 Start at [docs/INDEX.md](docs/INDEX.md): [reference](docs/reference.md) (image selection, cache headers, drafts,
 the store, the admin preview, the endpoints, the MCP tools), [templates](docs/templates.md), [crawlers](docs/crawlers.md), [operations](docs/operations.md).

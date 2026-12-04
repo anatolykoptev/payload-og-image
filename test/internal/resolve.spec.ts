@@ -9,6 +9,10 @@
  * - resolve.ts:144  skip stripMissing -> "10: a title with an emoji ..." RED
  * - resolve.ts:149  skip `template.required` -> "9: a blank title advertises nothing" RED
  * - resolve.ts:198  never ask `heroHasAlpha`, or ask it for a flattened hero -> "a transparent hero nobody flattens has its own version, asked in its upload collection" RED
+ * - resolve.ts `heroOf` drawing the object the target handed over (`usableHero(raw)` first) -> "a hero object is only an id: it is read again with the caller's access" RED
+ * - resolve.ts card `heroCollection` / alpha probe given `i.target.heroCollection` instead of the resolved one -> same test RED
+ * - resolve.ts `heroCollection ?? uploadSource.get(raw)` (the target first) -> the same test RED (its heroCollection-differs part)
+ * - resolve.ts `uploadSource.get(raw)` dropped from heroOf -> "a populated hero is read again from the collection populateUploads read it from ..." RED
  * - resolve.ts:114  hash the raw hero object -> "a hero without a file is no part of the version" RED
  * - resolve.ts:160  leave `host` out of the version -> "the host is part of the version" RED
  * - resolve.ts:159  leave the stacks out of the version -> "reordering a font stack is a new version" RED
@@ -32,8 +36,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { LoadedFont } from '../../src/internal/fonts.js'
 import { buildKindIndex, cardPath, resolveCard } from '../../src/internal/resolve.js'
+import { collectionOf, type VerifiedUpload } from '../../src/internal/uploads.js'
 import { defineTarget, defineTemplate } from '../../src/template.js'
-import { loadTestFonts } from '../helpers.js'
+import { loadTestFonts, relatedUploads, uploadReaderOf, verifiedUpload } from '../helpers.js'
 
 const post = defineTemplate<{ title: string; label: string; site: string }>({
   id: 'post',
@@ -72,13 +77,34 @@ const base = async () => {
     fontsDigest: digest,
     stacks: { title: ['Inter'] },
     seoImage: { path: 'meta.image' },
+    uploads: uploadReaderOf(undefined),
   }
 }
 const generated = async (over: Record<string, unknown>) => {
-  const r = await resolveCard({ ...(await base()), ...over } as never)
+  const input = { ...(await base()), uploadCollection: 'media', related: relatedUploads(over.doc), ...over } as {
+    related: Parameters<typeof uploadReaderOf>[0]
+  }
+  const r = await resolveCard({ ...input, uploads: uploadReaderOf(input.related) } as never)
   if (r.kind !== 'generated') throw new Error(`expected a generated card, got ${r.kind}`)
   return r
 }
+
+describe('resolveCard, JPEG chroma subsampling', () => {
+  const doc = { id: 1, slug: 'a', title: 'A' }
+  const versionOf = async (over: Record<string, unknown>) => (await generated({ doc, ...over })).v
+  it('4:4:4 changes the card version and the encoding; 4:2:0 is the default and moves nothing', async () => {
+    const plain = await versionOf({ format: 'jpeg' })
+    const c420 = await versionOf({ format: 'jpeg', jpeg: { chromaSubsampling: '4:2:0' } })
+    const c444 = await versionOf({ format: 'jpeg', jpeg: { chromaSubsampling: '4:4:4' } })
+    expect(c420).toBe(plain)
+    expect(c444).not.toBe(plain)
+    // the same through a target's own jpeg
+    expect(await versionOf({ format: 'jpeg', target: { ...posts, jpeg: { chromaSubsampling: '4:4:4' } } })).toBe(c444)
+    const r = await generated({ doc, format: 'jpeg', jpeg: { chromaSubsampling: '4:4:4' } })
+    expect(r.encoding).toMatchObject({ format: 'jpeg', chromaSubsampling: '4:4:4' })
+    expect((await generated({ doc, format: 'jpeg' })).encoding).not.toHaveProperty('chromaSubsampling')
+  })
+})
 
 describe('resolveCard', () => {
   it('1: no images -> generated card at the target path with the current v', async () => {
@@ -229,6 +255,21 @@ describe('resolveCard', () => {
     await run(undefined)
     expect(seen).toEqual([{ headline: 'Hi', subtitle: 'there' }, {}, {}, {}])
   })
+  it('og: a label is trimmed text and an accent is a hex colour as lowercase #rrggbb; a value that is no colour is undefined', async () => {
+    const seen: unknown[] = []
+    const t = defineTarget<any, any>({
+      ...posts,
+      props: ({ doc, overrides }) => (seen.push(overrides), { title: doc.title, label: 'Blog', site: 'S' }),
+    })
+    const b = await base()
+    const run = (og: unknown) => resolveCard({ ...b, target: t, doc: { id: 1, slug: 'a', title: 'A', og } })
+    await run({ label: '  Case study ', accent: ' #F60 ' })
+    await run({ label: 7, accent: '#3366FF' })
+    await run({ accent: 'red' })
+    await run({ accent: '#12345' })
+    await run({ accent: 5 })
+    expect(seen).toEqual([{ label: 'Case study', accent: '#ff6600' }, { accent: '#3366ff' }, {}, {}, {}])
+  })
   it('og: overrides reach hero(), share() and template() as well', async () => {
     const seen: unknown[] = []
     const t = defineTarget<any, any>({
@@ -302,6 +343,46 @@ describe('resolveCard', () => {
     expect((await withHero({ ...real, updatedAt: 'u2' })).v).not.toBe(a.v)
     expect(a.hero).toEqual(real)
   })
+  it("a hero object is only an id: it is read again with the caller's access", async () => {
+    const handed = { id: 9, url: '/m/h.jpg', updatedAt: 'u1' }
+    const doc = { id: 1, slug: 'a', title: 'A', heroImage: handed }
+    const none = await generated({ doc: { ...doc, heroImage: undefined } })
+    // The public may not read it (draft-only, private, deleted): nothing is drawn and the version is the hero-less one.
+    const unreadable = await generated({ doc, related: async () => null })
+    expect(unreadable.hero).toBeNull()
+    expect(unreadable.v).toBe(none.v)
+    // What is drawn, and hashed, is what the read returned, not the object the document carried.
+    const fresh = { ...handed, updatedAt: 'u2' }
+    const read = vi.fn(async () => fresh)
+    const seen = await generated({ doc, related: read })
+    expect(read).toHaveBeenCalledWith('media', '9')
+    expect(seen.hero).toEqual(fresh)
+    // The same upload read back gives the version the handed object always did: no card URL moves.
+    expect((await generated({ doc, related: async () => handed })).v).toBe((await generated({ doc })).v)
+    // No collection to read it from: not drawn either.
+    expect((await generated({ doc, uploadCollection: undefined, related: async () => handed })).hero).toBeNull()
+  })
+  it('a populated hero is read again from the collection populateUploads read it from, with no heroCollection and several upload collections', async () => {
+    const populated = verifiedUpload({ id: 9, url: '/m/h.jpg', updatedAt: 'u1' }, 'photos')
+    const read = vi.fn(async () => populated)
+    const doc = { id: 1, slug: 'a', title: 'A', heroImage: populated }
+    const r = await generated({ doc, uploadCollection: undefined, related: read })
+    expect(read).toHaveBeenCalledWith('photos', '9')
+    expect(r.hero).toEqual(populated)
+    expect(collectionOf(r.hero as VerifiedUpload)).toBe('photos') // the loader and the alpha probe look there too
+    const heroHasAlpha = vi.fn(async () => false)
+    await generated({ doc, uploadCollection: undefined, related: read, heroHasAlpha })
+    expect(heroHasAlpha).toHaveBeenCalledWith(populated)
+    // A copy of it, or an object nobody populated, has no provenance: with no collection to name it is no hero.
+    expect((await generated({ doc: { ...doc, heroImage: { ...populated } }, uploadCollection: undefined, related: read })).hero).toBeNull()
+    // Where the object was read from wins over the target's heroCollection (a `logos` upload is not the `media` upload of the same id).
+    const own = defineTarget<any, any>({ ...posts, heroCollection: 'media' })
+    await generated({ doc, target: own, uploadCollection: undefined, related: read })
+    expect(read).toHaveBeenLastCalledWith('photos', '9')
+    // An object nobody populated is read from the target's heroCollection.
+    await generated({ doc: { ...doc, heroImage: { ...populated } }, target: own, uploadCollection: undefined, related: read })
+    expect(read).toHaveBeenLastCalledWith('media', '9')
+  })
   it('a transparent hero nobody flattens has its own version, asked in its upload collection', async () => {
     const real = { id: 9, url: '/m/h.png', updatedAt: 'u1' }
     const doc = { id: 1, slug: 'a', title: 'A', heroImage: real }
@@ -311,7 +392,7 @@ describe('resolveCard', () => {
     const heroHasAlpha = ask(true)
     const clear = await generated({ doc, target, heroHasAlpha })
     expect(clear.v).not.toBe(opaque.v)
-    expect(heroHasAlpha).toHaveBeenCalledWith(real, { collection: 'media' })
+    expect(heroHasAlpha).toHaveBeenCalledWith(real)
     expect(opaque.v).toBe((await generated({ doc, target })).v) // no probe at all: the 0.4.0 version
     // A site that set a ground flattens the hero: no probe, the 0.4.0 version.
     const flat = ask(true)

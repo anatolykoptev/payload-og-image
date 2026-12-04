@@ -20,6 +20,7 @@ export type Box = {
     tracking?: number;
     descent?: number;
     fewerLines?: boolean;
+    weight?: number;
     balance?: boolean;
 } & ({
     maxSize: number;
@@ -33,6 +34,9 @@ export type Box = {
 
 // @public
 export type CardFormat = 'png' | 'jpeg' | 'webp';
+
+// @public
+export type ChromaSubsampling = '4:2:0' | '4:4:4';
 
 // @public (undocumented)
 export function defineTarget<D, P>(t: Target<D, P>): Target<D, P>;
@@ -50,6 +54,43 @@ export type FontSpec = {
     data: () => Promise<ArrayBuffer | Uint8Array>;
 };
 
+// @public
+export interface ImageLists {
+    // (undocumented)
+    readonly [name: string]: readonly string[] | undefined;
+    // (undocumented)
+    readonly constructor?: readonly string[] | undefined;
+    // (undocumented)
+    readonly hasOwnProperty?: readonly string[] | undefined;
+    // (undocumented)
+    readonly isPrototypeOf?: readonly string[] | undefined;
+    // (undocumented)
+    readonly propertyIsEnumerable?: readonly string[] | undefined;
+    // (undocumented)
+    readonly toLocaleString?: readonly string[] | undefined;
+    // (undocumented)
+    readonly toString?: readonly string[] | undefined;
+    // (undocumented)
+    readonly valueOf?: readonly string[] | undefined;
+}
+
+// @public
+export type ImageRef = string | number | {
+    id: string | number;
+};
+
+// @public
+export type ImageShape = {
+    trim?: boolean;
+    key?: boolean;
+    contrast?: {
+        ground: string;
+        fill: string;
+        min?: number;
+    };
+    aspect?: readonly [min: number, max: number];
+};
+
 // @public (undocumented)
 export type IndexableRoute = {
     path: string;
@@ -60,9 +101,10 @@ export type IndexableRoute = {
 // @public
 export function installTestRuntime(given: OgImagePluginOptions, docs: KitDocs, o?: TestRuntimeOptions): TestRuntime;
 
-// @public
+// @public (undocumented)
 export type JpegOptions = {
     quality?: number;
+    chromaSubsampling?: ChromaSubsampling;
 };
 
 // @public (undocumented)
@@ -82,6 +124,8 @@ export type OgDocFields = {
     mode?: 'inherit' | 'generated' | 'custom' | 'off' | null;
     headline?: string | null;
     subtitle?: string | null;
+    label?: string | null;
+    accent?: string | null;
 };
 
 // @public (undocumented)
@@ -96,7 +140,7 @@ export type OgEvent = {
 };
 
 // @public (undocumented)
-export type OgEventName = 'hit_memo' | 'hit_store' | 'render' | 'shed' | 'store_disabled' | 'store_write_skipped' | 'store_corrupt' | 'downgraded' | 'render_error' | 'glyph_missing' | 'over_budget' | 'draft' | 'not_found' | 'crawler';
+export type OgEventName = 'hit_memo' | 'hit_store' | 'render' | 'shed' | 'store_disabled' | 'store_write_skipped' | 'store_corrupt' | 'downgraded' | 'render_error' | 'glyph_missing' | 'svg_rejected' | 'over_budget' | 'draft' | 'not_found' | 'crawler';
 
 // @public
 export function ogFields(): Field[];
@@ -108,10 +152,23 @@ export type OgFieldsOption = {
 };
 
 // @public
-export function ogImagePlugin(options: OgImagePluginOptions): (config: Config) => Config;
+export function ogImagePlugin(options: OgImagePluginInput): (config: Config) => Config;
+
+// @public
+export type OgImagePluginInput = OgImagePluginOptions | (OgImagePluginPresetOptions & {
+    collections: PresetCollections;
+}) | (OgImagePluginPresetOptions & {
+    collections?: undefined;
+    targets?: undefined;
+});
 
 // @public (undocumented)
 export type OgImagePluginOptions = {
+    collections?: PresetCollections;
+    exclude?: string[];
+    artOpacity?: number;
+    siteName?: string;
+    logoCollection?: string;
     site(a: {
         payload: Payload;
         draft?: boolean;
@@ -169,6 +226,9 @@ export type OgImagePluginOptions = {
     fields?: OgFieldsOption;
     disabled?: boolean;
 };
+
+// @public
+export type OgImagePluginPresetOptions = Omit<OgImagePluginOptions, 'site' | 'fonts' | 'stacks' | 'templates' | 'targets' | 'store'> & Partial<Pick<OgImagePluginOptions, 'site' | 'fonts' | 'stacks' | 'templates' | 'targets' | 'store'>>;
 
 // @public (undocumented)
 export function ogKit(rt: TestRuntime): {
@@ -246,6 +306,8 @@ export function ogKit(rt: TestRuntime): {
 export type OgOverrides = {
     headline?: string;
     subtitle?: string;
+    label?: string;
+    accent?: string;
 };
 
 // @public (undocumented)
@@ -253,6 +315,50 @@ export type OnEvent = (e: OgEvent) => void;
 
 // @public (undocumented)
 export type Params = Record<string, string>;
+
+// @public
+export type PresetCollection = string | ({
+    slug: string;
+} & PresetCollectionOptions);
+
+// @public
+export type PresetCollectionOptions = {
+    preset?: PresetName;
+    title?: string;
+    hero?: string | false;
+    label?: string;
+    subtitle?: string;
+    byline?: string;
+    path?: string;
+};
+
+// @public
+export type PresetCollections = PresetCollection[] | Record<string, PresetCollectionOptions>;
+
+// @public (undocumented)
+export type PresetName = 'auto' | 'photo' | 'text';
+
+// @public (undocumented)
+export type PresetProps = {
+    title: string;
+    subtitle?: string;
+    label?: string;
+    site: string;
+    byline?: string;
+    artOpacity?: number;
+    accent?: string;
+    pill?: string;
+    pill2?: string;
+    badge?: string;
+    caption?: string;
+    meta?: string;
+};
+
+// @public
+export const presets: {
+    readonly text: Template<PresetProps>;
+    readonly photo: Template<PresetProps>;
+};
 
 // @public
 export type PropsModel = {
@@ -300,6 +406,23 @@ export type RouteModule = {
     HEAD?(r: Request, c: RouteContext): Promise<Response>;
 };
 
+// @public
+export type RowFit = RowItem & {
+    width: number;
+};
+
+// @public
+export type RowItem = {
+    key: string;
+    text: string;
+    stack: string;
+    size: number;
+    weight?: number;
+    tracking?: number;
+    padX?: number;
+    priority: number;
+};
+
 // @public (undocumented)
 export type SiteInfo = {
     name: string;
@@ -344,14 +467,23 @@ export type Target<D = any, P = any> = {
     slugField?: string;
     template: string | ((a: ResolverArgs<D>) => string);
     props: (a: ResolverArgs<D>) => P | Promise<P>;
-    hero?: (a: ResolverArgs<D>) => Upload | null | undefined;
+    hero?: (a: ResolverArgs<D>) => Upload | ImageRef | null | undefined;
     heroCollection?: string;
+    images?: (a: ResolverArgs<D>) => Record<string, ImageRef | readonly ImageRef[] | null | undefined>;
+    uploadFields?: readonly string[];
+    imageCollections?: Record<string, string>;
+    seoImage?: {
+        path: string;
+        isDeliberate?: (image: unknown) => boolean;
+        except?: (a: ResolverArgs<D>) => unknown;
+    };
     heroBackground?: string;
     alt?: (a: ResolverArgs<D> & {
         props: Normalized<P>;
     }) => string | null | undefined;
     share?: (a: ResolverArgs<D>) => unknown[];
     select?: Record<string, true>;
+    photo?: false | ((a: ResolverArgs<D>) => Upload | ImageRef | null | undefined);
     format?: CardFormat;
     jpeg?: JpegOptions;
     webp?: WebpOptions;
@@ -367,9 +499,14 @@ export type Template<P extends PropsModel> = {
     revision: string;
     size: Size;
     required?: (p: P) => boolean;
+    normalize?: (p: P) => P;
     textFields?: (keyof P & string)[];
     stacks?: Record<string, string>;
     heroBox?: Size;
+    format?: CardFormat;
+    imageBoxes?: Record<string, Size>;
+    imageShapes?: Record<string, ImageShape>;
+    heroColours?: false | number;
     heroBackground?: string;
     render(p: P, ctx: TemplateContext): ReactElement;
 };
@@ -378,13 +515,15 @@ export type Template<P extends PropsModel> = {
 export type TemplateContext = {
     host: string;
     hero: string | null;
+    images: ImageLists;
     fit(text: string, box: Box, stack: string): {
         size: number;
         lines: number;
         text: string;
         width?: number;
     };
-    font(stack: string, text: string): string;
+    font(stack: string, text: string, weight?: number): string;
+    fitRow?(items: RowItem[], width: number, gap?: number): RowFit[];
 };
 
 // @public (undocumented)
@@ -432,6 +571,7 @@ export type TestRuntimeOptions = {
         updatedAt?: string | null;
     }) => boolean;
     heroDir?: string;
+    uploads?: Record<string, Record<string | number, Record<string, unknown>>>;
 };
 
 // @public (undocumented)
@@ -444,6 +584,7 @@ export type Upload = {
     alt?: string | null;
     updatedAt?: string | null;
     filename?: string | null;
+    filesize?: number | null;
     focalX?: number | null;
     focalY?: number | null;
     sizes?: Record<string, Partial<Upload> | undefined> | null;

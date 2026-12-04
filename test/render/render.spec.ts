@@ -6,11 +6,11 @@
  * - hero.ts:101  follow redirects -> "(f) an allowlisted host is fetched ... redirect: error" RED
  * - hero.ts:108  ignore a declared content-length over the cap -> "a body over maxBytes is null whether it is declared or only streamed" RED
  * - hero.ts:119  no running cap on the stream -> same test RED
- * - hero.ts:144  accept an SVG -> "an SVG, a non-image and an empty file are null" RED
+ * - hero.ts `decode`: pass SVG bytes to sharp unvetted -> svgLogo.spec "hostile SVGs are refused" RED (a vetted SVG is drawn since #89)
  * - hero.ts:141  no pixel limit -> "an image above maxPixels is not decoded" RED
  * - hero.ts:56  read a file above maxBytes -> "a file above maxBytes is not read" RED
  * - encode.ts:25  always the palette encoding -> "(b) encodePng keeps the smaller encoding" RED
- * - nextOg.ts:16  accept any card size -> "refuses a bad palette and an out-of-range card size" RED
+ * - nextOg.ts:16  accept any card size -> "refuses a bad palette and an out-of-range card size" RED; limits.ts MAX_SIDE 4000 -> 4001+ -> the same test RED
  * - template.ts:66  accept a size above the cap -> "a template size above the pixel cap is refused when it is defined" RED
  * - (none):0  nextOg.ts `isCompletePng(out)` guard: next/og never yields an invalid PNG here, so no test can reach it; it is the last line before a card may be cached immutable
  * - hero.ts:104  leave an error response body open -> "an error response has its body cancelled, not left open" RED
@@ -44,7 +44,7 @@ import { guardedFetch, isPublicAddress, pinnedLookup } from '../../src/render/gu
 import { payloadHeroLoader } from '../../src/render/hero.js'
 import { nextOgRenderer } from '../../src/render/nextOg.js'
 import { defineTemplate } from '../../src/template.js'
-import { loadTestFonts } from '../helpers.js'
+import { loadTestFonts, verifiedUpload } from '../helpers.js'
 
 const tmp = () => mkdtemp(path.join(os.tmpdir(), 'og-render-'))
 const jpeg = (w = 800, h = 600) =>
@@ -52,7 +52,7 @@ const jpeg = (w = 800, h = 600) =>
     .jpeg()
     .toBuffer()
 const BOX = { width: 460, height: 630 }
-const hero = (over: Record<string, unknown> = {}) => ({ id: 1, filename: 'h.jpg', url: '/media/h.jpg', ...over })
+const hero = (over: Record<string, unknown> = {}) => verifiedUpload({ id: 1, filename: 'h.jpg', url: '/media/h.jpg', ...over })
 const meta = async (dataUrl: string) => sharp(Buffer.from(dataUrl.split(',')[1] as string, 'base64')).metadata()
 
 describe('nextOgRenderer + encodePng', () => {
@@ -112,6 +112,9 @@ describe('nextOgRenderer + encodePng', () => {
     const { fonts } = await loadTestFonts()
     await expect(nextOgRenderer().render(el, { width: 5000, height: 630, fonts })).rejects.toThrow(/whole pixels/)
     await expect(nextOgRenderer().render(el, { width: 12.5, height: 630, fonts })).rejects.toThrow(/whole pixels/)
+    // The cap is exactly 4000 px a side (limits.ts MAX_SIDE), on either side: one pixel over is refused before anything is drawn.
+    await expect(nextOgRenderer().render(el, { width: 4001, height: 630, fonts })).rejects.toThrow(/whole pixels/)
+    await expect(nextOgRenderer().render(el, { width: 1200, height: 4001, fonts })).rejects.toThrow(/whole pixels/)
   })
   it('(g) the dev example template renders through the renderer', async () => {
     const { fonts } = await loadTestFonts()
@@ -189,15 +192,11 @@ describe('payloadHeroLoader (local files)', () => {
     expect(await loader(dir, { maxPixels: 1000 })(hero(), BOX)).toBeNull()
     expect(await loader(dir)(hero(), BOX)).not.toBeNull()
   })
-  it('an SVG, a non-image and an empty file are null', async () => {
+  it('a non-image and an empty file are null', async () => {
     const dir = await tmp()
-    await writeFile(
-      path.join(dir, 's.svg'),
-      '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100"/></svg>',
-    )
     await writeFile(path.join(dir, 't.jpg'), 'not an image')
     await writeFile(path.join(dir, 'e.jpg'), '')
-    for (const filename of ['s.svg', 't.jpg', 'e.jpg', 'missing.jpg']) expect(await loader(dir)(hero({ filename }), BOX)).toBeNull()
+    for (const filename of ['t.jpg', 'e.jpg', 'missing.jpg']) expect(await loader(dir)(hero({ filename }), BOX)).toBeNull()
   })
   it('an unreadable dir, a throwing staticDirs and a bad box are null, never a throw', async () => {
     const dir = await tmp()
@@ -225,12 +224,12 @@ describe('payloadHeroLoader (remote)', () => {
   const remote = (o: Record<string, unknown>) => payloadHeroLoader({ staticDirs: async () => [], ...o })
   it('(c) with the default allowedHosts an absolute url is never fetched', async () => {
     const fetchImpl = okFetch()
-    expect(await remote({ fetchImpl })({ id: 1, url: 'https://cdn.test/a.jpg' }, BOX)).toBeNull()
+    expect(await remote({ fetchImpl })(verifiedUpload({ id: 1, url: 'https://cdn.test/a.jpg' }), BOX)).toBeNull()
     expect(fetchImpl).not.toHaveBeenCalled()
   })
   it('(f) an allowlisted host is fetched over https with a timeout and redirect: error', async () => {
     const fetchImpl = okFetch()
-    const out = await remote({ fetchImpl, allowedHosts: ['cdn.test'] })({ id: 1, url: 'https://cdn.test/a.jpg' }, BOX)
+    const out = await remote({ fetchImpl, allowedHosts: ['cdn.test'] })(verifiedUpload({ id: 1, url: 'https://cdn.test/a.jpg' }), BOX)
     expect(out?.startsWith('data:image/png;base64,')).toBe(true)
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit]
@@ -249,12 +248,12 @@ describe('payloadHeroLoader (remote)', () => {
     ['garbage', 'not a url'],
   ])('is never fetched for %s', async (_, url) => {
     const fetchImpl = okFetch()
-    expect(await remote({ fetchImpl, allowedHosts: ['cdn.test'] })({ id: 1, url }, BOX)).toBeNull()
+    expect(await remote({ fetchImpl, allowedHosts: ['cdn.test'] })(verifiedUpload({ id: 1, url }), BOX)).toBeNull()
     expect(fetchImpl).not.toHaveBeenCalled()
   })
   it('a host match is case-insensitive on both sides', async () => {
     const fetchImpl = okFetch()
-    await remote({ fetchImpl, allowedHosts: ['CDN.test'] })({ id: 1, url: 'https://Cdn.Test/a.jpg' }, BOX)
+    await remote({ fetchImpl, allowedHosts: ['CDN.test'] })(verifiedUpload({ id: 1, url: 'https://Cdn.Test/a.jpg' }), BOX)
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
   it('an error status and a redirect error are null', async () => {
@@ -262,7 +261,9 @@ describe('payloadHeroLoader (remote)', () => {
       async () => new Response('x', { status: 404 }),
       async () => Promise.reject(new TypeError('redirect mode is set to error')),
     ]) {
-      expect(await remote({ fetchImpl: vi.fn(make), allowedHosts: ['cdn.test'] })({ id: 1, url: 'https://cdn.test/a.jpg' }, BOX)).toBeNull()
+      expect(
+        await remote({ fetchImpl: vi.fn(make), allowedHosts: ['cdn.test'] })(verifiedUpload({ id: 1, url: 'https://cdn.test/a.jpg' }), BOX),
+      ).toBeNull()
     }
   })
   it('an error response has its body cancelled, not left open', async () => {
@@ -273,7 +274,9 @@ describe('payloadHeroLoader (remote)', () => {
       },
     })
     const fetchImpl = vi.fn(async () => new Response(body, { status: 500 }))
-    expect(await remote({ fetchImpl, allowedHosts: ['cdn.test'] })({ id: 1, url: 'https://cdn.test/a.jpg' }, BOX)).toBeNull()
+    expect(
+      await remote({ fetchImpl, allowedHosts: ['cdn.test'] })(verifiedUpload({ id: 1, url: 'https://cdn.test/a.jpg' }), BOX),
+    ).toBeNull()
     expect(cancelled).toBe(true)
   })
   it('a body over maxBytes is null whether it is declared or only streamed (a valid image, so only the cap can refuse it)', async () => {
@@ -288,7 +291,10 @@ describe('payloadHeroLoader (remote)', () => {
         },
       })
     const run = (fetchImpl: () => Promise<Response>, maxBytes: number) =>
-      remote({ fetchImpl: vi.fn(fetchImpl), allowedHosts: ['cdn.test'], maxBytes })({ id: 1, url: 'https://cdn.test/a.jpg' }, BOX)
+      remote({ fetchImpl: vi.fn(fetchImpl), allowedHosts: ['cdn.test'], maxBytes })(
+        verifiedUpload({ id: 1, url: 'https://cdn.test/a.jpg' }),
+        BOX,
+      )
     // streamed, no content-length: only the running total can stop it
     expect(await run(async () => new Response(stream(), { status: 200 }), cap)).toBeNull()
     // declared larger than the limit: refused before reading, even though the real body would fit
@@ -397,14 +403,14 @@ describe('SSRF guard for remote heroes', () => {
     'the default fetch is refused for an allowlisted name that resolves to %s (the resolver is asked, nothing connects)',
     async (address, family) => {
       const resolveHost = vi.fn(async () => [{ address, family }])
-      expect(await loaderFor({ resolveHost })({ id: 1, url: 'https://cdn.test/a.jpg' }, BOX)).toBeNull()
+      expect(await loaderFor({ resolveHost })(verifiedUpload({ id: 1, url: 'https://cdn.test/a.jpg' }), BOX)).toBeNull()
       expect(resolveHost).toHaveBeenCalledWith('cdn.test')
     },
   )
   it('an IP literal is refused unless allowlisted exactly, and a private one even then; only the default port is used', async () => {
     const fetchImpl = vi.fn(async () => new Response(new Uint8Array(await jpeg()), { status: 200 }))
     const run = (allowedHosts: string[], url: string) =>
-      payloadHeroLoader({ staticDirs: async () => [], allowedHosts, fetchImpl })({ id: 1, url }, BOX)
+      payloadHeroLoader({ staticDirs: async () => [], allowedHosts, fetchImpl })(verifiedUpload({ id: 1, url }), BOX)
     expect(await run(['cdn.test'], 'https://8.8.8.8/a.jpg')).toBeNull() // not allowlisted
     expect(await run(['127.0.0.1'], 'https://127.0.0.1/a.jpg')).toBeNull() // allowlisted but private
     expect(await run(['[::1]'], 'https://[::1]/a.jpg')).toBeNull()
@@ -423,12 +429,12 @@ describe('a hero is read only inside its own upload collection', () => {
     await writeFile(path.join(secret, 'only-private.jpg'), await jpeg())
     const dirs = vi.fn(async (c?: string) => (c === 'media' ? [media] : c === 'secret' ? [secret] : []))
     const load = payloadHeroLoader({ staticDirs: dirs })
-    const own = await load(hero(), BOX, { collection: 'media' })
+    const own = await load(hero(), BOX)
     expect(own).not.toBeNull()
     expect((await meta(own as string)).width).toBe(BOX.width)
     // a file that exists only in the other collection is not found through this one
-    expect(await load(hero({ filename: 'only-private.jpg' }), BOX, { collection: 'media' })).toBeNull()
-    expect(await load(hero(), BOX)).toBeNull() // no collection named: nothing is read
+    expect(await load(hero({ filename: 'only-private.jpg' }), BOX)).toBeNull()
+    expect(await load(verifiedUpload({ id: 1, filename: 'h.jpg', url: '/media/h.jpg' }, 'unlisted'), BOX)).toBeNull() // a collection with no folder: nothing is read
     expect(dirs).toHaveBeenCalledWith('media')
   })
 })

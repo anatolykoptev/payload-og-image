@@ -1,5 +1,82 @@
 # Changelog
 
+## [0.13.0](https://github.com/anatolykoptev/payload-og-image/compare/v0.12.0...v0.13.0) (2026-11-26)
+
+
+### Features
+
+* jpeg.chromaSubsampling option (4:4:4) for cards ([#118](https://github.com/anatolykoptev/payload-og-image/issues/118)) ([0d9b3ea](https://github.com/anatolykoptev/payload-og-image/commit/0d9b3ea9950e8f9a3638cdfc34d6a09ea434fd99))
+
+## [0.12.0](https://github.com/anatolykoptev/payload-og-image/compare/v0.11.0...v0.12.0) (2026-11-26)
+
+
+### Features
+
+* photo set for structured data and Discover (clean hero crops) ([#115](https://github.com/anatolykoptev/payload-og-image/issues/115)) ([505c15d](https://github.com/anatolykoptev/payload-og-image/commit/505c15d55950bbdb9d8631e47591d070c277a6a7))
+
+## [0.11.0](https://github.com/anatolykoptev/payload-og-image/compare/v0.10.1...v0.11.0) (2026-11-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* sites with `fields.enabled` or `ogFields()` get two new columns in the `og` group (`og_label`, `og_accent`, and their `version_` copies when drafts are on). Run `payload migrate:create` and ship the migration with this upgrade; on Postgres without it every read of that collection fails with "column does not exist". Sites without the per-document fields are unaffected.
+
+### Features
+
+* per-document label and accent for the preset cards ([#109](https://github.com/anatolykoptev/payload-og-image/issues/109)) ([fa5d7f3](https://github.com/anatolykoptev/payload-og-image/commit/fa5d7f38e87e88464d5b39539bd5d4c75803c9cf))
+
+## [0.10.1](https://github.com/anatolykoptev/payload-og-image/compare/v0.10.0...v0.10.1) (2026-11-26)
+
+
+### Bug Fixes
+
+* a failed upload read is not an absent upload ([#105](https://github.com/anatolykoptev/payload-og-image/issues/105)) ([1c7dc27](https://github.com/anatolykoptev/payload-og-image/commit/1c7dc27702e6f003da9100a364aabcced0caeeaf))
+
+## [0.10.0](https://github.com/anatolykoptev/payload-og-image/compare/v0.9.0...v0.10.0) (2026-11-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* a hero object that has no readable upload record in the site's upload collections (for example a remote URL handed in directly) is no longer drawn; give it a backing upload record.
+* drawing under a jsdom test environment is no longer supported; templates and the test kit's templatesRender/sizeBudget need a Node test environment (// @vitest-environment node). The start-up check no longer draws a card: a broken renderer is reported by the first render as render_error plus the degraded fallback.
+
+### Features
+
+* read SVG logos safely ([#89](https://github.com/anatolykoptev/payload-og-image/issues/89)) ([#100](https://github.com/anatolykoptev/payload-og-image/issues/100)) ([141822a](https://github.com/anatolykoptev/payload-og-image/commit/141822a082b66ad7d96bc7490135b5c903d42ec8))
+
+
+### Bug Fixes
+
+* close the exposure tech debt ([#86](https://github.com/anatolykoptev/payload-og-image/issues/86) [#91](https://github.com/anatolykoptev/payload-og-image/issues/91) [#85](https://github.com/anatolykoptev/payload-og-image/issues/85) [#73](https://github.com/anatolykoptev/payload-og-image/issues/73) [#77](https://github.com/anatolykoptev/payload-og-image/issues/77)) ([#95](https://github.com/anatolykoptev/payload-og-image/issues/95)) ([d1e1db9](https://github.com/anatolykoptev/payload-og-image/commit/d1e1db96a2b71cab39993f7264663cdd2e1b18d8))
+* jsdom self-test, store short read, missing tests, MCP followups ([#93](https://github.com/anatolykoptev/payload-og-image/issues/93)) ([70d4f2b](https://github.com/anatolykoptev/payload-og-image/commit/70d4f2bbb1adfeddec99ec8982c851ae7a092901))
+* weight-aware fonts ([#90](https://github.com/anatolykoptev/payload-og-image/issues/90)), truecolour hero for lossy cards ([#71](https://github.com/anatolykoptev/payload-og-image/issues/71)) ([#98](https://github.com/anatolykoptev/payload-og-image/issues/98)) ([0112c7c](https://github.com/anatolykoptev/payload-og-image/commit/0112c7c06b87830c1adea66329b5d300fe83c9d1))
+
+
+### Performance Improvements
+
+* free boot (no draw in onInit, lazy sharp and fontkit, realm.ts removed) ([#99](https://github.com/anatolykoptev/payload-og-image/issues/99)) ([7885550](https://github.com/anatolykoptev/payload-og-image/commit/788555054e29ad6f852b7d91f5b678cbe0535bee))
+
+## [0.9.0](https://github.com/anatolykoptev/payload-og-image/compare/v0.8.0...v0.9.0) (2026-11-26)
+
+
+### Features
+
+* zero-config presets (photo and text) behind collections ([#88](https://github.com/anatolykoptev/payload-og-image/issues/88)) ([12094f3](https://github.com/anatolykoptev/payload-og-image/commit/12094f301c5754d958c99056e877bc5cfd283a8a))
+
+## [0.8.0](https://github.com/anatolykoptev/payload-og-image/compare/v0.7.2...v0.8.0) (2026-11-26)
+
+
+### Features
+
+* several named images per card, and a hero from a hasMany upload field ([#83](https://github.com/anatolykoptev/payload-og-image/issues/83)) ([c2ae3cd](https://github.com/anatolykoptev/payload-og-image/commit/c2ae3cdfb1472009777977364e84b5380d91d243))
+
+## [0.7.2](https://github.com/anatolykoptev/payload-og-image/compare/v0.7.1...v0.7.2) (2026-11-26)
+
+
+### Bug Fixes
+
+* **ci:** run the pack gate on every pull request; install optional peers per entry ([#80](https://github.com/anatolykoptev/payload-og-image/issues/80)) ([91d2e62](https://github.com/anatolykoptev/payload-og-image/commit/91d2e629270c8e8bd68f0c52be5b90777fb85ba7))
+
 ## [0.7.1](https://github.com/anatolykoptev/payload-og-image/compare/v0.7.0...v0.7.1) (2026-11-26)
 
 

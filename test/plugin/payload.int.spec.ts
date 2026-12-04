@@ -16,7 +16,8 @@
  * - payloadSource.ts:149  related() treats any previewing request as an editor -> same test RED
  * - resolve.ts:197  leave og.nonce out of the card version, or fields.ts:46 drop the nonce field -> "og.nonce round trip" RED
  * - payloadSource.ts:102  leave the upload fields as bare ids -> "uploads are read by id with the caller's access" RED
- * - payloadSource.ts:103  read an upload with overrideAccess: true -> same test RED (a private upload would be populated) */
+ * - payloadSource.ts:103  read an upload with overrideAccess: true -> same test RED (a private upload would be populated)
+ * - payloadSource.ts `uploads()` giving the editor's draft view to a request that is not previewing (`request ? await editor(request) : null`) -> "an editor's request that is not previewing reads uploads as the public" RED */
 import { mkdtemp, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -24,10 +25,11 @@ import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { lexicalEditor } from '@payloadcms/richtext-lexical'
 import { buildConfig, getPayload, type Payload } from 'payload'
 import sharp from 'sharp'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { resolveCard } from '../../src/internal/resolve.js'
 import { buildRuntime } from '../../src/internal/runtime.js'
 import { CUSTOM_KEY, type OgState } from '../../src/internal/state.js'
+import { createUploadReader, fillUploads, uploadFieldsOf } from '../../src/internal/uploads.js'
 import { ogImagePlugin } from '../../src/plugin/index.js'
 import { payloadSource } from '../../src/plugin/payloadSource.js'
 import { defineTarget, defineTemplate } from '../../src/template.js'
@@ -79,6 +81,14 @@ beforeAll(async () => {
         upload: { staticDir: path.join(dir, 'private') },
         fields: [],
       },
+      // An upload collection with drafts: a draft-only file is no image for the public.
+      {
+        slug: 'draftMedia',
+        versions: { drafts: true },
+        access: { read: () => true },
+        upload: { staticDir: path.join(dir, 'draft') },
+        fields: [],
+      },
       // Public read of everything: only the published-status filter keeps a draft-only note out.
       {
         slug: 'notes',
@@ -121,6 +131,10 @@ beforeAll(async () => {
           { name: 'heroImage', type: 'upload', relationTo: 'media' },
           { name: 'meta', type: 'group', fields: [{ name: 'image', type: 'upload', relationTo: 'media' }] },
           { name: 'secretImage', type: 'upload', relationTo: 'privateMedia' },
+          // hasMany uploads are never populated (depth 0 leaves bare ids): a hero or a named image taken from them is read by id.
+          { name: 'photos', type: 'upload', relationTo: 'media', hasMany: true },
+          { name: 'secretPhotos', type: 'upload', relationTo: 'privateMedia', hasMany: true },
+          { name: 'draftPhotos', type: 'upload', relationTo: 'draftMedia', hasMany: true },
         ],
       },
     ],
@@ -135,7 +149,11 @@ beforeAll(async () => {
           posts: defineTarget<any, any>({
             path: '/og/:kind/:slug/card.png',
             template: 'post',
-            props: ({ doc, overrides }: any) => ({ title: overrides?.headline ?? doc.title, label: 'Blog' }),
+            props: ({ doc, overrides }: any) => ({
+              title: overrides?.headline ?? doc.title,
+              label: overrides?.label ?? 'Blog',
+              accent: overrides?.accent,
+            }),
           }),
         },
         fields: { enabled: true },
@@ -200,6 +218,31 @@ beforeAll(async () => {
     },
     overrideAccess: true,
   })
+  const draftOnly = await payload.create({
+    collection: 'draftMedia',
+    data: { _status: 'draft' },
+    file: file('d.png'),
+    draft: true,
+    overrideAccess: true,
+  })
+  const pubDraftMedia = await payload.create({
+    collection: 'draftMedia',
+    data: { _status: 'published' },
+    file: file('p.png'),
+    overrideAccess: true,
+  })
+  await payload.create({
+    collection: 'posts',
+    data: {
+      title: 'Gallery',
+      slug: 'gallery',
+      photos: [hero.id],
+      secretPhotos: [secret.id],
+      draftPhotos: [draftOnly.id, pubDraftMedia.id],
+      _status: 'published',
+    },
+    overrideAccess: true,
+  })
   await payload.create({
     collection: 'posts',
     data: { title: 'Hidden card', slug: 'og-off', og: { mode: 'off' }, _status: 'published' },
@@ -247,6 +290,7 @@ describe('payloadSource against a real Payload', () => {
         fonts,
         fontsDigest: digest,
         stacks: { default: ['Inter'] },
+        uploads: createUploadReader(async () => new Map()),
       })
     }
     expect(payload.collections.posts?.config.fields.some((f: any) => f.name === 'og')).toBe(true)
@@ -287,6 +331,57 @@ describe('payloadSource against a real Payload', () => {
     await payload.update({ collection: 'posts', id, data: { og: { nonce: 2 }, _status: 'published' }, overrideAccess: true })
     const next = await publicUrl()
     expect([next === after, next === before]).toEqual([false, false])
+  })
+  it('og.label and og.accent: a draft value reaches only the editor; the public card changes when it is published; the accent is saved as lowercase #rrggbb', async () => {
+    const rt = buildRuntime(state, payload, { renderer: { render: tinyPng }, isDraftRequest: async () => false })
+    const { id } = (await payload.create({
+      collection: 'posts',
+      data: { title: 'Own look', slug: 'own-look', og: { label: 'Published label', accent: '#3366FF' }, _status: 'published' },
+      overrideAccess: true,
+    })) as { id: number }
+    const card = async () => {
+      const c = await rt.resolveForMetadata({ target: 'posts', id })
+      if (c.kind !== 'generated') throw new Error(`expected a generated card, got ${c.kind}`)
+      return c
+    }
+    const before = await card()
+    expect(before.props).toMatchObject({ label: 'Published label', accent: '#3366ff' })
+    await payload.update({
+      collection: 'posts',
+      id,
+      data: { og: { label: 'Draft label', accent: '#ff6600' } },
+      draft: true,
+      overrideAccess: true,
+    })
+    // The public sees the published document only; the editor's draft read has the new values.
+    const publicDoc = await src().published('posts', 'own-look')
+    expect(publicDoc?.og).toMatchObject({ label: 'Published label', accent: '#3366ff' })
+    expect((await card()).url).toBe(before.url)
+    expect((await src().draft('posts', { slug: 'own-look' }, editor()))?.og).toMatchObject({ label: 'Draft label', accent: '#ff6600' })
+    await payload.update({
+      collection: 'posts',
+      id,
+      data: { og: { label: 'Draft label', accent: '#ff6600' }, _status: 'published' },
+      overrideAccess: true,
+    })
+    const after = await card()
+    expect(after.props).toMatchObject({ label: 'Draft label', accent: '#ff6600' })
+    expect(after.url).not.toBe(before.url)
+  })
+  it('og.accent: a value that is not a hex colour is refused on save, a #rgb value is saved as #rrggbb', async () => {
+    await expect(
+      payload.create({
+        collection: 'posts',
+        data: { title: 'Bad accent', slug: 'bad-accent', og: { accent: 'red' }, _status: 'published' },
+        overrideAccess: true,
+      }),
+    ).rejects.toThrow(/invalid|hex colour/i)
+    const ok = (await payload.create({
+      collection: 'posts',
+      data: { title: 'Short accent', slug: 'short-accent', og: { accent: '#F60' }, _status: 'published' },
+      overrideAccess: true,
+    })) as { og?: { accent?: string } }
+    expect(ok.og?.accent).toBe('#ff6600')
   })
   it('publishedById(): the same document by id', async () => {
     const a = (await src().published('posts', 'a')) as { id: number }
@@ -411,11 +506,18 @@ describe('payloadSource against a real Payload', () => {
     expect(await labelOf('rel-draft')).not.toContain('Draft-only note')
   })
   it("uploads are read by id with the caller's access: the hero and a grouped share image are populated; an upload the public may not read is null", async () => {
-    const doc = await src().published('posts', 'with-uploads')
+    const fields = uploadFieldsOf(payload.collections.posts?.config.fields as never)
+    const filled = async (doc: Record<string, any> | null, request?: Request) =>
+      fillUploads(
+        createUploadReader((collection, ids) => src().uploads(collection, ids, { previewing: request !== undefined, request })),
+        doc as Record<string, any>,
+        fields,
+      )
+    const doc = await filled(await src().published('posts', 'with-uploads'))
     expect(doc?.heroImage).toMatchObject({ filename: 'h.png' })
     expect(doc?.meta?.image).toMatchObject({ filename: 'h.png' })
     expect(doc?.secretImage).toBeNull()
-    const asEditor = await src().draft('posts', { slug: 'with-uploads' }, editor())
+    const asEditor = await filled(await src().draft('posts', { slug: 'with-uploads' }, editor()), editor())
     expect(asEditor?.secretImage).toMatchObject({ filename: 's.png' }) // an editor may read it
   })
   it('editors are users of the admin collection only: a customer from another auth collection never gets a draft or draft site data', async () => {
@@ -483,6 +585,116 @@ describe('payloadSource against a real Payload', () => {
     )
     expect((await draftSite.site(anon)).name).toBe('Published') // a draft-mode cookie alone draws no draft text
     expect((await draftSite.site(editor())).name).toBe('DRAFT NAME')
+  })
+  describe('uploads that depth 0 leaves as bare ids (hasMany upload fields)', () => {
+    const gallery = defineTemplate<{ title: string }>({
+      id: 'post',
+      revision: '1',
+      textFields: ['title'],
+      imageBoxes: { secret: { width: 20, height: 20 }, drafts: { width: 20, height: 20 }, shots: { width: 20, height: 20 } },
+      render: (p) => ({ type: 'div', props: { children: p.title } }) as never,
+    })
+    const targets = {
+      posts: defineTarget<any, any>({
+        path: '/og/:kind/:slug/card.png',
+        template: 'post',
+        props: ({ doc }: any) => ({ title: doc.title }),
+        heroCollection: 'media',
+        hero: ({ doc }: any) => doc.photos?.[0],
+        images: ({ doc }: any) => ({ shots: doc.photos, secret: doc.secretPhotos, drafts: doc.draftPhotos }),
+        imageCollections: { shots: 'media', secret: 'privateMedia', drafts: 'draftMedia' },
+      }),
+    }
+    const runtime = () =>
+      buildRuntime({ ...state, options: { ...state.options, targets, templates: [gallery] } } as OgState, payload, {
+        renderer: { render: tinyPng },
+        isDraftRequest: async (r) => r.headers.has('x-draft'),
+      })
+    const cardOf = async (request?: Request) => {
+      const id = ((await src().published('posts', 'gallery')) as { id: number }).id
+      const card = await runtime().resolveForMetadata({ target: 'posts', id }, request)
+      if (card.kind !== 'generated') throw new Error(`expected a generated card, got ${card.kind}`)
+      return card
+    }
+    const summary = (c: Awaited<ReturnType<typeof cardOf>>) => c.images.map((i) => [i.name, i.uploads.map((u) => u.filename)])
+    it('a hero taken from a hasMany field carries its photo', async () => {
+      const card = await cardOf()
+      expect(card.hero).toMatchObject({ filename: 'h.png' })
+      // ...and the photo is part of the version: the same document with no photos is another card.
+      const bare = await runtime().resolveForMetadata({
+        target: 'posts',
+        id: ((await src().published('posts', 'rel-pub')) as { id: number }).id,
+      })
+      expect(bare.kind === 'generated' && bare.v).not.toBe(card.v)
+    })
+    it('named images are read with the visitor access: the public gets what it may read, an editor also a private or draft upload', async () => {
+      expect(summary(await cardOf())).toEqual([
+        ['drafts', ['p.png']], // the draft-only file is no image for the public (names in canonical order)
+        ['shots', ['h.png']],
+      ])
+      const asEditor = new Request('https://x.test/x', { headers: { ...Object.fromEntries(editorHeaders), 'x-draft': '1' } })
+      expect(summary(await cardOf(asEditor))).toEqual([
+        ['drafts', ['d.png', 'p.png']],
+        ['secret', ['s.png']],
+        ['shots', ['h.png']],
+      ])
+    })
+  })
+  describe('an editor who is not previewing', () => {
+    const gallery = defineTemplate<{ title: string }>({
+      id: 'post',
+      revision: '1',
+      textFields: ['title'],
+      imageBoxes: { drafts: { width: 20, height: 20 } },
+      render: (p) => ({ type: 'div', props: { children: p.title } }) as never,
+    })
+    // The hero and one named image are in the drafts-enabled upload collection; the first of them has only a draft.
+    const targets = {
+      posts: defineTarget<any, any>({
+        path: '/og/:kind/:slug/card.png',
+        template: 'post',
+        props: ({ doc }: any) => ({ title: doc.title }),
+        heroCollection: 'draftMedia',
+        hero: ({ doc }: any) => doc.draftPhotos?.[0],
+        images: ({ doc }: any) => ({ drafts: doc.draftPhotos }),
+        imageCollections: { drafts: 'draftMedia' },
+      }),
+    }
+    it("an editor's request that is not previewing reads uploads as the public: the published file, the public version, and no editor on the read", async () => {
+      const rt = buildRuntime({ ...state, options: { ...state.options, targets, templates: [gallery] } } as OgState, payload, {
+        renderer: { render: tinyPng },
+        isDraftRequest: async (r) => r.headers.has('x-draft'),
+      })
+      const id = ((await src().published('posts', 'gallery')) as { id: number }).id
+      const cardFor = async (request?: Request) => {
+        const card = await rt.resolveForMetadata({ target: 'posts', id }, request)
+        if (card.kind !== 'generated') throw new Error(`expected a generated card, got ${card.kind}`)
+        return card
+      }
+      const publicCard = await cardFor()
+      expect(publicCard.hero).toBeNull() // its only file is a draft
+      expect(publicCard.images.map((i) => [i.name, i.uploads.map((u) => u.filename)])).toEqual([['drafts', ['p.png']]])
+      const finds = vi.spyOn(payload, 'find')
+      try {
+        const asEditor = await cardFor(new Request('https://x.test/x', { headers: editorHeaders }))
+        expect(asEditor.hero).toBeNull()
+        expect(asEditor.images.map((i) => [i.name, i.uploads.map((u) => u.filename)])).toEqual([['drafts', ['p.png']]])
+        expect(asEditor.v).toBe(publicCard.v)
+        // The route serves the stored card too, and its reads are the public's as well.
+        const served = await rt.handler().GET(new Request(`https://x.test/og/posts/gallery/card.png`, { headers: editorHeaders }), {
+          params: Promise.resolve({ kind: 'posts', slug: 'gallery' }),
+        })
+        const reads = finds.mock.calls.map(([a]) => a as unknown as Record<string, unknown>).filter((a) => a.collection === 'draftMedia')
+        expect(reads.length).toBeGreaterThan(0)
+        for (const a of reads) {
+          expect(a).toMatchObject({ draft: false, overrideAccess: false })
+          expect(a).not.toHaveProperty('user')
+        }
+        expect(served.headers.get('etag')).toBe(`"${publicCard.v}"`)
+      } finally {
+        finds.mockRestore()
+      }
+    })
   })
   it('end to end through the real runtime: published words, draft words only for the editor, never stored', async () => {
     const rt = buildRuntime(state, payload, {

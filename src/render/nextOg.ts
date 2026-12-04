@@ -27,7 +27,8 @@ export function nextOgRenderer(o: { palette?: Palette | false } = {}): Renderer 
           fonts: fonts.map((f) => ({ name: f.family, data: f.data, weight: f.weight as 400, style: f.style })),
         })
         if (!res.ok) throw new Error(`payload-og-image: next/og answered ${res.status}`)
-        return new Uint8Array(await res.arrayBuffer())
+        // A Buffer, not `new Uint8Array(...)`: `Buffer` is always the Node realm's, which sharp accepts.
+        return Buffer.from(await res.arrayBuffer())
       })
       const format = encoding?.format ?? 'png'
       const out = encoding && encoding.format !== 'png' ? await encodeLossy(png, encoding) : await encodePng(png, palette)

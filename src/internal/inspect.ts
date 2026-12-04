@@ -1,9 +1,11 @@
 import type { StaticCard } from '../template.js'
 import type { Gate } from './gate.js'
 import type { CardHandler, DocSource, HeroLoader } from './handler.js'
+import { PHOTO_SET, type PhotoName } from './photo.js'
 import { pooled } from './pool.js'
-import { type GeneratedCard, getPath, type ResolvedCard } from './resolve.js'
+import { type GeneratedCard, getPath, photosEnabled, type ResolvedCard } from './resolve.js'
 import type { CardMime, CardStore, Upload } from './types.js'
+import { collectionOf, type UploadReader } from './uploads.js'
 
 /** What a card is asked for: a document of a target (by id or by the slug field), or a static card by its key (`kind/slug`). */
 export type CardRef = { target: string; id?: string | number; slug?: string } | { static: string }
@@ -44,6 +46,18 @@ export type CardReport =
       reason?: string
     }
 
+/**
+ * A page's readiness for Google Discover, as far as the plugin can see: its photo set (clean crops of the hero photograph) and whether the 16:9 crop is at least
+ * `PHOTO_SET.capWidth` wide (1200 px, Google's bar for a large preview). The page's `max-image-preview:large` robots tag is not something the plugin can check.
+ */
+export type DiscoverReport = {
+  photos: Array<{ ratio: PhotoName; width: number; height: number }>
+  /** The 16:9 photo is at least 1200 px wide; null when the page has no photo set. */
+  large: boolean | null
+  /** Why there is no photo set. Absent when there is one. */
+  reason?: string
+}
+
 export type AuditRow = {
   id: string | number | null
   slug: string | null
@@ -57,6 +71,8 @@ export type AuditRow = {
   downgraded: boolean | null
   /** Whether the document has text at the configured field path; absent when no path is configured. */
   hasDescription?: boolean
+  /** The Discover readiness of the page (its photo set); null for a static card, which has no document. */
+  discover: DiscoverReport | null
 }
 
 export type AuditPage = {
@@ -65,15 +81,31 @@ export type AuditPage = {
   limit: number
   total: number
   hasNext: boolean
-  summary: { rows: number; generated: number; stored: number; notStored: number; downgraded: number | null; missingDescription?: number }
+  summary: {
+    rows: number
+    generated: number
+    stored: number
+    notStored: number
+    downgraded: number | null
+    missingDescription?: number
+    /** Rows with a photo set, and with a 16:9 photo of at least 1200 px (null for the static scope). */
+    discover: { withPhotoSet: number; large: number } | null
+  }
+  /** What the Discover lines cannot say. */
+  discoverNote: string
   rows: AuditRow[]
 }
+
+const DISCOVER_NOTE =
+  "Discover: `max-image-preview:large` is a robots tag of the page, which the plugin cannot see: check the page's robots meta (withLargeImagePreview in payload-og-image/next adds it). A 16:9 photo under 1200 px wide cannot earn a large preview."
 
 export type ServeResult =
   | { status: 'png'; bytes: Uint8Array; type: CardMime; v: string; source: string; url: string; stored: boolean }
   | { status: 'shed'; retryAfter: string | null }
   | { status: 'not_found' | 'no_card'; reason: string }
   | { status: 'error'; httpStatus: number }
+
+const CARD_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp']
 
 export type Inspector = {
   scopes(): Promise<Array<{ scope: string; kind: 'target' | 'static'; total: number }>>
@@ -91,6 +123,8 @@ export class ToolInputError extends Error {
     this.name = 'ToolInputError'
   }
 }
+/** True for a `ToolInputError` of THIS copy of the module only (see `isShedError`: another copy's error degrades to an ordinary one). */
+export const isToolInputError = (e: unknown): e is ToolInputError => e instanceof ToolInputError
 
 export type InspectorDeps = {
   /** Bounds the work an inspector does at once (document reads, hero reads, resolution): a full queue is a `ShedError`. Separate from the render gate. */
@@ -117,11 +151,11 @@ export function createInspector(d: InspectorDeps): Inspector {
   const staticList = Object.values(d.statics)
   const hasTarget = (name: string) => Object.hasOwn(d.targets, name)
 
-  const heroReport = async (card: GeneratedCard, collection: string | undefined, check: boolean): Promise<HeroReport | null> => {
+  const heroReport = async (card: GeneratedCard, check: boolean): Promise<HeroReport | null> => {
     const hero = card.hero
     if (!hero) return null
     let readable: boolean | null = null
-    if (check && d.heroLoader.readable) readable = await d.heroLoader.readable(hero, { collection })
+    if (check && d.heroLoader.readable) readable = await d.heroLoader.readable(hero)
     return {
       id: uploadId(hero),
       filename: typeof hero.filename === 'string' ? hero.filename : null,
@@ -144,13 +178,27 @@ export function createInspector(d: InspectorDeps): Inspector {
     return { scope: a.target, card: await d.handler.resolve({ target: a.target, doc }, { previewing: false }), doc }
   }
 
-  const collectionOf = (scope: string) =>
-    scope === STATIC ? undefined : ((d.targets[scope] as { heroCollection?: string }).heroCollection ?? undefined)
+  async function discoverOf(scope: string, doc: Record<string, any>, uploads: UploadReader): Promise<DiscoverReport> {
+    const set = await d.handler.photos({ target: scope, doc }, { previewing: false, uploads })
+    if (!set) {
+      const enabled = photosEnabled(d.targets[scope] as never, false)
+      return {
+        photos: [],
+        large: null,
+        reason: enabled
+          ? 'no usable hero photograph: none set, not published, not a raster image, under 600 px wide, or over the photo size limit (docs/reference.md, "Big originals")'
+          : 'the target has no photo set: it needs a `photo` or `hero` and a card path ending in .:ext',
+      }
+    }
+    const photos = set.images.map(({ name, width, height }) => ({ ratio: name, width, height }))
+    const wide = photos.find((p) => p.ratio === '16x9')
+    return { photos, large: wide ? wide.width >= PHOTO_SET.capWidth : null }
+  }
 
-  async function describe(scope: string, card: ResolvedCard, check: boolean): Promise<Omit<AuditRow, 'id' | 'slug' | 'hasDescription'>> {
+  async function describe(card: ResolvedCard, check: boolean): Promise<Omit<AuditRow, 'id' | 'slug' | 'hasDescription' | 'discover'>> {
     if (card.kind === 'generated') {
       const stat = await d.store.stat(card.pageId, card.v, card.encoding.format)
-      const hero = await heroReport(card, collectionOf(scope), check)
+      const hero = await heroReport(card, check)
       return {
         kind: 'generated',
         url: card.url,
@@ -187,6 +235,11 @@ export function createInspector(d: InspectorDeps): Inspector {
         } catch {
           return null
         }
+      } else if (/:ext\b/.test(w)) {
+        // A file name with `:ext` (`card.:ext`): the literal around it, then any card extension. Which one a card really has is the route's check.
+        const [head = '', tail = ''] = w.split(/:ext\b/)
+        const m = g.startsWith(head) && g.endsWith(tail) ? g.slice(head.length, g.length - tail.length) : ''
+        if (!CARD_EXTENSIONS.includes(m)) return null
       } else if (w !== g) return null
     }
     return out
@@ -221,7 +274,7 @@ export function createInspector(d: InspectorDeps): Inspector {
       const r = await resolveRef(a)
       if ('reason' in r) return { found: false, reason: r.reason }
       const { scope, card } = r
-      const row = await describe(scope, card, true)
+      const row = await describe(card, true)
       if (card.kind === 'none')
         return {
           found: true,
@@ -284,16 +337,19 @@ export function createInspector(d: InspectorDeps): Inspector {
         total = found.totalDocs
       }
       const rows = await pooled(docs, POOL, async (doc): Promise<AuditRow> => {
+        // One reader per row: the card and the photo set read the hero once between them.
+        const uploads = d.handler.uploads({ previewing: false })
         const card =
           typeof doc._static === 'string'
             ? await d.handler.resolve({ staticKey: doc._static }, { previewing: false })
-            : await d.handler.resolve({ target: scope, doc }, { previewing: false })
-        const base = await describe(scope, card, checkHeroes)
+            : await d.handler.resolve({ target: scope, doc }, { previewing: false, uploads })
+        const base = await describe(card, checkHeroes)
         const slug = scope === STATIC ? doc.slug : getPath(doc, (d.targets[scope] as { slugField?: string }).slugField ?? 'slug')
         const row: AuditRow = {
           id: doc.id ?? null,
           slug: typeof slug === 'string' || typeof slug === 'number' ? String(slug) : null,
           ...base,
+          discover: scope === STATIC ? null : await discoverOf(scope, doc, uploads),
         }
         if (describedBy && scope !== STATIC) {
           const text = getPath(doc, describedBy)
@@ -315,7 +371,15 @@ export function createInspector(d: InspectorDeps): Inspector {
           notStored: rows.filter((r) => r.kind === 'generated').length - stored,
           downgraded: checkHeroes ? rows.filter((r) => r.downgraded).length : null,
           ...(describedBy && scope !== STATIC ? { missingDescription: rows.filter((r) => r.hasDescription === false).length } : {}),
+          discover:
+            scope === STATIC
+              ? null
+              : {
+                  withPhotoSet: rows.filter((r) => r.discover?.large !== null).length,
+                  large: rows.filter((r) => r.discover?.large === true).length,
+                },
         },
+        discoverNote: DISCOVER_NOTE,
         rows,
       }
     },

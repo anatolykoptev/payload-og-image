@@ -38,3 +38,53 @@ export const realCard = async (text: string, format: 'png' | 'jpeg' | 'webp' = '
     await (format === 'png' ? image.png() : format === 'jpeg' ? image.jpeg({ mozjpeg: true }) : image.webp()).toBuffer(),
   )
 }
+
+/**
+ * A `related()` that answers an upload by id from the fixtures: every object with an `id` and a `url` held, at any depth, by `pool` (a document, a list or a
+ * map of them). What a hero or image resolves to is read again by id, never taken from the document, so a fixture's upload must be readable this way.
+ */
+export const relatedUploads = (pool: unknown) => async (_collection: string, id: string | number) => {
+  const seen = new Set<unknown>()
+  const find = (v: unknown): Record<string, any> | null => {
+    if (v === null || typeof v !== 'object' || seen.has(v)) return null
+    seen.add(v)
+    const o = v as Record<string, any>
+    if (o.id !== undefined && typeof o.url === 'string' && String(o.id) === String(id)) return o
+    for (const c of Object.values(o)) {
+      const hit = find(c)
+      if (hit) return hit
+    }
+    return null
+  }
+  return find(pool)
+}
+
+import { createUploadReader, VERIFIED, type VerifiedUpload } from '../src/internal/uploads.js'
+
+/** An upload as the reader would have verified it from `collection`. For a test that feeds the version, the loader or the probe directly. */
+export const verifiedUpload = <T extends Record<string, any>>(upload: T, collection = 'media'): VerifiedUpload & T =>
+  Object.defineProperty({ ...upload }, VERIFIED, { value: collection, enumerable: false }) as VerifiedUpload & T
+
+/** A source's batched `uploads` over a per-id `related`: what the visitor may read, by id. */
+export const uploadsFrom =
+  (related: (collection: string, id: string | number, ctx: any) => Promise<Record<string, any> | null>) =>
+  async (collection: string, ids: string[], ctx?: any) =>
+    new Map(
+      (
+        await Promise.all(
+          ids.map(
+            async (id) =>
+              [
+                id,
+                await (ctx === undefined
+                  ? (related as (c: string, i: string) => Promise<Record<string, any> | null>)(collection, id)
+                  : related(collection, id, ctx)),
+              ] as const,
+          ),
+        )
+      ).flatMap(([id, doc]) => (doc ? [[id, doc] as const] : [])),
+    ) as ReadonlyMap<string, Record<string, any>>
+
+/** The request's upload reader over a per-id `related`: what the visitor may read, one call per id. */
+export const uploadReaderOf = (related: Parameters<typeof uploadsFrom>[0] | undefined) =>
+  createUploadReader(uploadsFrom(related ?? (async () => null)))

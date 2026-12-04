@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import type { CardKey, Upload, VersionInput } from './types.js'
+import { focalOf } from './crop.js'
+import { PHOTO_SET, type PhotoName } from './photo.js'
+import type { CardKey, VersionInput } from './types.js'
+import { collectionOf, type VerifiedUpload } from './uploads.js'
 
 export const VERSION_FORMAT = 1
 
@@ -78,11 +81,34 @@ export function normalizeProps(value: unknown, path = 'props', seen: object[] = 
 }
 
 /** `id:updatedAt`. The id makes a replaced or deleted upload change the version, which `updatedAt` alone misses. */
-export const heroTag = (h: Upload) => `${String(h.id)}:${h.updatedAt ?? ''}`
+export const heroTag = (h: VerifiedUpload) => `${String(h.id)}:${h.updatedAt ?? ''}`
+
+const imagePaletteOf = (i: VersionInput) => ('imagePalette' in i ? i.imagePalette : i.heroPalette)
+
+/**
+ * `img:` and the canonical JSON of `[name, collection, [upload tags]]` entries sorted by name, plus the hero palette (named images are cut with it,
+ * and are never flattened, so the plugin's `heroBackground` is no part of them). Undefined when no image resolved.
+ */
+function imageTail(i: VersionInput): string | undefined {
+  const named = (i.images ?? []).filter((e) => e.uploads.length > 0)
+  if (named.length === 0) return undefined
+  const sorted = [...named].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  // The collection is in it: ids are only unique within one collection. One name can mix collections: its entry then lists each upload's own
+  // (an image whose uploads all share the first one's collection hashes exactly as it always did).
+  const entry = (e: (typeof sorted)[number]) => {
+    const collections = e.uploads.map(collectionOf)
+    const first = collections[0] as string
+    return collections.every((c) => c === first)
+      ? [e.name, first, e.uploads.map(heroTag)]
+      : [e.name, first, e.uploads.map(heroTag), collections]
+  }
+  return `img:${canonicalJson(sorted.map(entry))}${imagePaletteOf(i) ? `|hp:${imagePaletteOf(i)}` : ''}`
+}
 
 // Slots 8-9 (locale, variant) are constants in 0.1 (`''`, `og`); the variant slot carries a JPEG card's encoding (0.6), and the default hashes identically. Slot 10 is the nonce: 0 or absent is the 0.1 value.
-export const cardVersion = (i: VersionInput) =>
-  sha(
+export const cardVersion = (i: VersionInput) => {
+  const images = imageTail(i)
+  return sha(
     canonicalJson([
       VERSION_FORMAT,
       i.templateId,
@@ -103,7 +129,39 @@ export const cardVersion = (i: VersionInput) =>
       i.nonce ?? 0,
       // Appended only when set: the default encoding hashes exactly as before, so no existing card URL moves.
       ...(i.cardPalette ? [`pal:${i.cardPalette}`] : []),
+      // Likewise only when the card has named images, as one last element. The names are sorted; a name with no upload left is not in it.
+      ...(images ? [images] : []),
+    ]),
+  ).slice(0, 12)
+}
+
+export const pageId = (k: CardKey) => sha(`${k.kind}\u0000${k.slug}`).slice(0, 16)
+
+/**
+ * The version of one photo-set image: everything its bytes come from and nothing else. The spec whole (ratios, cap, floor, revision), the size, the upload (its collection,
+ * id and `updatedAt`), its recorded size, its focal point (clamped as the cropper clamps it, so moving the point moves the URL even where a window happens not to move), the
+ * JPEG quality and the ground a see-through pixel is flattened onto. 12 hex characters, as the store keys.
+ */
+export const photoVersion = (i: {
+  name: PhotoName
+  upload: VerifiedUpload
+  source: { width: number; height: number }
+  quality: number
+  ground: string
+}) =>
+  sha(
+    canonicalJson([
+      'photo',
+      PHOTO_SET,
+      i.name,
+      collectionOf(i.upload),
+      heroTag(i.upload),
+      [i.source.width, i.source.height],
+      focalOf(i.upload),
+      i.quality,
+      i.ground,
     ]),
   ).slice(0, 12)
 
-export const pageId = (k: CardKey) => sha(`${k.kind}\u0000${k.slug}`).slice(0, 16)
+/** The store key of one photo-set image: one page id per size, because the disk store keeps a few versions per page id and the three sizes must not evict each other. */
+export const photoPageId = (k: CardKey, name: PhotoName) => pageId({ kind: `photo:${name}:${k.kind}`, slug: k.slug })

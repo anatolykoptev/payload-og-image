@@ -1,9 +1,8 @@
 import type { Config, Endpoint, PayloadRequest } from 'payload'
-import { ShedError } from '../internal/gate.js'
+import { isShedError } from '../internal/gate.js'
 import type { OgState } from '../internal/state.js'
 import { OG_EVENT_NAMES } from '../internal/types.js'
 import type { Target } from '../template.js'
-import { populateUploads } from './payloadSource.js'
 
 export const PREVIEW_PATH = '/payload-og-image/preview'
 export const STATS_PATH = '/payload-og-image/stats'
@@ -143,8 +142,6 @@ export function previewEndpoint(state: OgState): Endpoint {
           if (e instanceof BadBody) return text(400, 'Bad request')
           throw e
         }
-        await populateUploads(req.payload, collection, merged, user)
-
         const { getRuntime } = await import('../internal/runtime.js')
         const rt = await getRuntime(req.payload.config)
         const result = await rt.preview({ target: targetName as string, doc: merged, request: req as unknown as Request })
@@ -164,7 +161,7 @@ export function previewEndpoint(state: OgState): Endpoint {
           },
         })
       } catch (error) {
-        if (error instanceof ShedError) return text(503, 'Busy', { 'retry-after': '5' })
+        if (isShedError(error)) return text(503, 'Busy', { 'retry-after': '5' })
         state.events.emit({ name: 'render_error', detail: { message: `preview failed: ${String((error as Error)?.message ?? error)}` } })
         return text(500, 'Preview failed')
       }

@@ -24,12 +24,12 @@ export const postCard = defineTemplate<PostCardProps>({
   `textFields`.
 - `textFields` are the string props set as text. Characters that no font in the field's stack can draw are
   removed before layout (and reported as a `glyph_missing` event), so a card never shows empty boxes.
-- `size` defaults to 1200x630 and may not exceed 4000 pixels on a side.
+- `size` defaults to 1200x630 and may not exceed 4000 pixels on a side. Keep text and logos inside the safe zone of the [share image specification](share-image-spec.md#2-safe-zones).
 
 ## Related documents in props
 
 `props` and `share` receive `{ doc, site, related }`. `doc` is read at depth 0 (relations are bare ids). `await related('authors', doc.author)`
-returns the related document if it is published and the visitor may read it, otherwise `null`. Call it for every related
+returns the related document if it is published and the visitor may read it, `null` if it is missing, unpublished or forbidden, and rejects when the read itself fails (a database error). Do not catch that rejection: the route then answers 503 without storing anything and the next request draws the card from the real data, where a caught error would store a card without the related document under a new immutable URL. Call it for every related
 document the card draws: its fields are part of the card's version only through the props you return.
 
 ## Everything drawn goes through props
@@ -46,7 +46,7 @@ Props are plain JSON: strings, finite numbers, booleans, null, arrays, plain obj
 template receives as its ISO string). A `Map`, a class instance or a function throws, naming the field. Type
 the template with `Normalized<YourProps>` if the target returns dates.
 
-A template is pure. It fetches nothing; images arrive as `ctx.hero`, a data URL prepared before the render.
+A template is pure. It fetches nothing; images arrive as `ctx.hero`, a data URL prepared before the render, and as `ctx.images`, an object of data URL lists, one list for each name the target gave in `images` (declare each name's box in the template's `imageBoxes`; see [reference](reference.md#several-images-per-card)).
 
 ## What the renderer draws
 
@@ -121,3 +121,12 @@ At start-up every stack must draw `requiredSample` (default `Aa’‘“”–�
 app refuses to start outside production and logs an error in production.
 
 Swapping a font file changes every card URL (the face bytes are part of the version), as does reordering a stack.
+
+## Using the built-in presets in your own target
+
+`presets.text` and `presets.photo` (from `payload-og-image`) are ordinary templates. Register them in `templates`, then point a target at them with props
+`{ title, subtitle?, label?, accent?, site, byline?, artOpacity?, pill?, pill2?, badge?, caption?, meta? }`; the text preset takes the images `logo`, `partner`, `mark` and `art`, the photo preset `logo` and `partner` (the zero-config targets feed them from `site()`; see [reference](reference.md#zero-config-presets)).
+`ctx.fitRow(items, width, gap?)` is available to any template: it lays a row out and drops whole items, the highest `priority` first, never cutting one (priority 0 stays). A template may set
+`format` (`'png' | 'jpeg' | 'webp'`); a target's own `format` wins, and a path with `:ext` takes its extension from the result.
+
+`Template.imageShapes` (contain, trim, key, contrast tint, aspect) and `Template.heroColours` change what a card draws without changing its props: a change to either needs a bump of the template's `revision`, or the old URLs keep serving the old bytes.
