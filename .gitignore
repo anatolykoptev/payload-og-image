@@ -13,3 +13,4 @@ temp
 coverage
 dev/dev.db*
 dev/AGENTS.md
+.claude/worktrees/
