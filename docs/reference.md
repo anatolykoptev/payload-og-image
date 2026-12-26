@@ -526,6 +526,21 @@ The plugin targets the Node.js runtime: it draws with `sharp` and `fontkit` and 
 runtime is not supported. A serverless platform (no volume that outlives an instance) needs `store: { memory: true }`, so
 every cold instance draws its cards again; that setup is untested.
 
+## Drawing off the main thread
+
+One card is a single uninterrupted stretch of satori and resvg work, up to seconds for a card with several shadows. The
+default renderer (`nextOgRenderer`) therefore draws in a worker thread, so the rest of the app keeps answering. The worker
+starts at the first draw, is reused, draws one card at a time (others queue) and never keeps a process alive. A draw that
+has not answered in 60 s, or whose worker dies, fails that card; the next one starts a new worker. The card bytes are the
+same as an in-thread draw, so no card URL changes.
+
+The template's function components are still called on the main thread; only their output is sent. The draw stays on the
+main thread, with one `render_error` event per process saying why, when:
+
+- the worker cannot start (no worker support, or the renderer cannot be found from the bundle or the working directory);
+- the element holds something a worker cannot receive: a function in a prop, a `memo`, `lazy` or class component, or a
+  class instance (a `Buffer` as an image `src`: pass a `data:` URL).
+
 ## Crawlers
 
 Link-preview crawlers need an absolute https image URL, no redirect, a 1200x630 image, and `Allow` for the

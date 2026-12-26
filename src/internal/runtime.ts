@@ -3,6 +3,7 @@ import { DEFAULT_HERO_BACKGROUND, normaliseHeroBackground } from '../internal/co
 import { cardPaletteOf, heroColoursOf, paletteTags } from '../internal/palette.js'
 import type { OgImagePluginOptions } from '../plugin/index.js'
 import { payloadSource } from '../plugin/payloadSource.js'
+import { onMainThreadDraw } from '../render/drawThread.js'
 import { createFallbackTemplate, fallbackTemplate } from '../render/fallback.js'
 import { payloadHeroLoader } from '../render/hero.js'
 import { nextOgRenderer } from '../render/nextOg.js'
@@ -134,6 +135,7 @@ export function buildRuntime(state: OgState, payload: Payload, over: RuntimeOver
   state.siteCache ??= cachedSite(async () => o.site({ payload, draft: false }))
   const siteCache = state.siteCache
   const source = over.source ?? payloadSource(payload, state, () => siteCache.get())
+  onMainThreadDraw((message) => state.events.emit({ name: 'render_error', detail: { message } }))
   const renderer = over.renderer ?? nextOgRenderer({ palette: cardPaletteOf(o.palette) })
   const heroLoader = over.heroLoader ?? heroLoaderFor(payload, o, state.events.emit)
   const only = uploadCollections(payload)

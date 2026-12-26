@@ -5,10 +5,11 @@ const drawing = new AsyncLocalStorage<{ refused: string[] }>()
 /** The wrapper this module last put on `globalThis.fetch`. */
 let installed: typeof fetch | undefined
 
-const urlOf = (input: unknown): string => (input instanceof Request ? input.url : String(input))
+export const urlOf = (input: unknown): string => (input instanceof Request ? input.url : String(input))
 /** A `data:` or `blob:` URL carries its bytes: no request leaves the process (the renderer reads its own WebAssembly this way). */
-const isLocal = (url: string) => /^(data|blob):/i.test(url)
-const hostOf = (url: string): string => {
+export const LOCAL_URL = /^(data|blob):/i
+const isLocal = (url: string) => LOCAL_URL.test(url)
+export const hostOf = (url: string): string => {
   try {
     return new URL(url).host // never the path or query: a font request carries the text it is for
   } catch {
@@ -16,7 +17,7 @@ const hostOf = (url: string): string => {
   }
 }
 
-const refusal = (host: string) =>
+export const refusal = (host: string) =>
   `payload-og-image: the renderer tried to fetch from ${host} while drawing a card; a render makes no network request (characters no registered font draws are removed before drawing)`
 
 /**
