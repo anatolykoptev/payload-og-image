@@ -1,8 +1,7 @@
 import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { SaxesParser as Parser, SaxesTagNS } from 'saxes'
+import { locate } from './locate.js'
 import { MAX_SVG_BYTES } from './sniff.js'
 
 /**
@@ -497,24 +496,6 @@ function serialise(root: Node, maxPixels: number): Sanitised | null {
   return { svg: out(root), width, height }
 }
 
-// Where a package is looked for: next to this module (an installed package, a linked checkout), then from the working directory (a bundled
-// server, where this module's own location is a build chunk). `resolve` is bound, not called on the `createRequire` result: a bundler follows
-// `require.resolve(...)` calls it can see into the package.
-const resolvers = () =>
-  [createRequire(import.meta.url), createRequire(path.join(process.cwd(), 'noop.js'))].map((r): ((id: string) => string) =>
-    r.resolve.bind(r),
-  )
-const locate = (id: string): string => {
-  let last: unknown
-  for (const resolve of resolvers()) {
-    try {
-      return resolve(id)
-    } catch (error) {
-      last = error
-    }
-  }
-  throw last
-}
 // Named through a variable: a bundler (Turbopack, webpack) would otherwise follow the literal into the package and try to bundle its WebAssembly,
 // which this module only reads from disk and hands to a worker.
 const RESVG = ['@resvg', 'resvg-wasm'].join('/')

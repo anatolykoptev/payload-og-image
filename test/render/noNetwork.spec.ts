@@ -1,5 +1,6 @@
 /** Mutation table (production line -> the test that goes RED). Silent-failure surface: text leaving the host through a CDN request, a render that depends on a CDN.
- * - nextOg.ts:23  draw outside `withoutNetwork` -> "a character no face draws is never fetched: the draw is refused, not sent" RED (the spy is called)
+ * - drawThread.ts  leave the worker's `fetch` as it is -> "a character no face draws is never fetched: the draw is refused, not sent" RED
+ * - drawThread.ts  ignore the worker's `refused` -> "a refused font download fails the draw (the renderer would carry on with tofu)" RED
  * - noNetwork.ts:53  do not throw when a refusal was swallowed (a font download) -> "a refused font download fails the draw (the renderer would carry on with tofu)" RED
  * - noNetwork.ts:10  refuse `data:` URLs too -> "a clean card renders: the renderer reads its own WebAssembly from a data: URL" RED
  * - noNetwork.ts:23-53  scope the refusal with a module-level depth counter instead of the async context -> "only the draw is refused: host fetches around and between overlapping draws pass" RED
