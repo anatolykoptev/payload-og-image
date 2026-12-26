@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.1](https://github.com/anatolykoptev/payload-og-image/compare/v0.13.0...v0.13.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **render:** draw next/og cards in a worker thread ([#122](https://github.com/anatolykoptev/payload-og-image/issues/122)) ([3e0148e](https://github.com/anatolykoptev/payload-og-image/commit/3e0148e721d33cd73f1aa344e80bad7d5c9ff8d9))
+
 ## [0.13.0](https://github.com/anatolykoptev/payload-og-image/compare/v0.12.0...v0.13.0) (2026-11-26)
 
 
